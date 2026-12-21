@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Breaks the code in one place at a time and checks that the proofs refuse each version.
 
-It changes copies in `broken_N/`, which it makes and removes. `./mutants.py` tries all of them.
+It changes copies in `broken_N/`, which it makes and removes. `./mutants.py` tries all of them, and `./mutants.py tls` those
+of one library. `JOBS` is how many proofs run at once, of up to 2 GB each.
 """
 import concurrent.futures as futures, os, pathlib, shutil, subprocess, sys
 root = pathlib.Path(__file__).resolve().parent
@@ -29,11 +30,14 @@ tls("if count > buffer.len() {", "if false {")
 tls("if count > self.output.len() {", "if false {")
 tls("if count == 0 || count > self.filled - self.used {", "if count == 0 {")
 tls("if count == 0 || count > bytes.len() {", "if count == 0 {")
-tls("if self.phase == Phase::Failed || self.closed {", "if self.closed {")
-tls("                self.phase = Phase::Open;\n                self.meet();", "                self.meet();\n                self.phase = Phase::Open;")
+tls("if matches!(self.phase, Phase::Failed) || self.closed {", "if self.closed {")
+tls("self.phase = Phase::Open;\n                        return Poll::Ready(self.meet());", "let met = self.meet();\n                        self.phase = Phase::Open;\n                        return Poll::Ready(met);")
 tls("        self.phase = Phase::Failed;\n        error\n", "        error\n")
 tls("length > 0 && length < 256", "length > 0 && length < 257", "src/settings.rt")
-tls("                if !is_sent {\n                    return Poll::Pending;\n                }\n                self.phase = Phase::Open;\n                self.meet();\n", "")
+tls("Poll::Pending => return Poll::Pending,\n                    // The peer may", "Poll::Pending => return Poll::Ready(Ok(())),\n                    // The peer may")
+tls("            turns -= 1;\n            if self.sent", "            if self.sent")
+tls("        self.taken = taken;\n", "")
+tls("if length > 65_535 {", "if false {")
 # Unchanged copies must pass, or a refusal would say nothing.
 for name, crate in [("field", "field25519"), ("p384", "p384"), ("chacha", "chacha20"), ("tls", "rattle_tls")]:
     MUTANTS.append((name, crate, "src/lib.rt", None, None))
@@ -54,16 +58,16 @@ def trial(n):
     crate = MUTANTS[n][1]
     env = dict(os.environ, BUILD_WORKSPACE_DIRECTORY=str(root), BUILD_WORKING_DIRECTORY=str(root))
     here = root / f"bazel-bin/broken_{n}/{crate}.dev"
-    out = subprocess.run(["nice", "-n", "15", str(here)], cwd=f"{here}.runfiles/_main", env=env,
+    out = subprocess.run([str(here)], cwd=f"{here}.runfiles/_main", env=env,
                          capture_output=True, text=True, timeout=600)
     text = out.stdout + out.stderr
     return n, "passes its trial" in text, next((l for l in text.splitlines() if l.startswith("error")), "")
 
-which = [int(a) for a in sys.argv[1:]] or range(len(MUTANTS))
+which = [n for n, it in enumerate(MUTANTS) if not sys.argv[1:] or it[0] in sys.argv[1:] or str(n) in sys.argv[1:]]
 good = True
 try:
     for n in which: copy(n)
-    built = subprocess.run(["nice", "-n", "15", "bazel", "build", "--jobs=6", "--noshow_progress",
+    built = subprocess.run(["bazel", "build", "--jobs=6", "--noshow_progress",
                             "--ui_event_filters=-info", *[f"//broken_{n}:{MUTANTS[n][1]}.dev" for n in which]])
     assert built.returncode == 0
     with futures.ThreadPoolExecutor(int(os.environ.get("JOBS", 4))) as pool:
