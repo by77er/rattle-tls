@@ -1,0 +1,171 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Wide {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.chacha20.crate.needs {𝓁} use
+    wide-add_words-returns-goal, wide-block8-loop-left-init-goal, wide-block8-loop-left-preserved-goal,
+    wide-block8-returns-goal, wide-columns-returns-goal, wide-diagonals-returns-goal, wide-quarter-returns-goal, wide-turned-returns-goal
+from Rattle.chacha20.crate.proofs.Rounds {𝓁} use no_rounds, read, spread, starts
+from Rattle.chacha20.specs.ChaCha use add, at, block, columns, diagonals, rounds, start, summed, turned
+from Rattle.chacha20.specs.Lanes use lane
+from Rattle.core.specs.Lemmas.Numbers.Simd use get_or-zip_with, lanes
+from Prim.Native.Nat use bit_xor, suc, zero
+from RattleGenerated.Prelude use ℕ, Some, ◌+◌, ◌*◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≡◌
+from native.List use get_elem?, get_or, get_or-replicate, length, length-map, replicate
+from std.List use List, [], map, zip_with, ◌∷◌
+from std.Path use refl, sym
+
+turn : (x left right : ℕ) → left + right ≡ 32 → 0 < left → 0 < right
+    → (x * 2 ^ (left % 2 ^ 32 % 32) % 2 ^ 32 + x / 2 ^ (right % 2 ^ 32 % 32)) % 2 ^ 32 ≡ turned x left
+turn x left right all some_left some_right =
+    let a : left % 2 ^ 32 % 32 ≡ left = omega in
+    let b : right % 2 ^ 32 % 32 ≡ right = omega in
+    let c : (32 - left % 32) % 32 ≡ right = omega in
+    let d : 32 - right ≡ left = omega in
+    rw (a, b, c, d) omega
+
+-- What an operation on vectors does in lane `i`.
+in_lane : (f : ℕ → ℕ → ℕ) (a b c : List ℕ) (i : ℕ) → c ≡ zip_with f a b → length a ≡ 8 → length b ≡ 8 → i < 8
+    → at c i ≡ f (at a i) (at b i)
+in_lane f a b c i is long_a long_b small = rw is (get_or-zip_with f a b i 0 0 0 omega omega)
+
+pub wide-turned-returns : wide-turned-returns-goal
+wide-turned-returns generics known i small =
+    let x = at known.args.x i in
+    let left = generics.LEFT in
+    let right = generics.RIGHT in
+    let (all, some_left, some_right) = known.requires in
+    let shl = in_lane _ known.args.x known.splat.result known.shl.result i known.shl.ensures.value known.ranges.x-length
+          known.splat.range-length small in
+    let shr = in_lane _ known.args.x known.splat-2.result known.shr.result i known.shr.ensures.value
+          known.ranges.x-length known.splat-2.range-length small in
+    let sum = in_lane _ known.shl.result known.shr.result known.add.result i known.add.ensures.value
+          known.shl.range-length known.shr.range-length small in
+    let by_left : at known.splat.result i ≡ left % 2 ^ 32 = rw known.splat.ensures.value (grind (get_or-replicate)) in
+    let by_right : at known.splat-2.result i ≡ right % 2 ^ 32
+        = rw known.splat-2.ensures.value (grind (get_or-replicate)) in
+    rw (sum, shl, shr, by_left, by_right) (turn x left right all some_left some_right)
+
+pub wide-quarter-returns : wide-quarter-returns-goal
+wide-quarter-returns known i small =
+    simp (known.turned-b-2.ensures.value i small,
+        in_lane _ known.turned-b.result known.add-c-2.result known.bitxor-4.result i known.bitxor-4.ensures.value known.turned-b.range-length known.add-c-2.range-length small,
+        in_lane _ known.add-c.result known.turned-d-2.result known.add-c-2.result i known.add-c-2.ensures.value known.add-c.range-length known.turned-d-2.range-length small,
+        known.turned-d-2.ensures.value i small,
+        in_lane _ known.turned-d.result known.add-a-2.result known.bitxor-3.result i known.bitxor-3.ensures.value known.turned-d.range-length known.add-a-2.range-length small,
+        in_lane _ known.add-a.result known.turned-b.result known.add-a-2.result i known.add-a-2.ensures.value known.add-a.range-length known.turned-b.range-length small,
+        known.turned-b.ensures.value i small,
+        in_lane _ known.args.b known.add-c.result known.bitxor-2.result i known.bitxor-2.ensures.value known.ranges.b-length known.add-c.range-length small,
+        in_lane _ known.args.c known.turned-d.result known.add-c.result i known.add-c.ensures.value known.ranges.c-length known.turned-d.range-length small,
+        known.turned-d.ensures.value i small,
+        in_lane _ known.args.d known.add-a.result known.bitxor.result i known.bitxor.ensures.value known.ranges.d-length known.add-a.range-length small,
+        in_lane _ known.args.a known.args.b known.add-a.result i known.add-a.ensures.value known.ranges.a-length known.ranges.b-length small)
+
+-- A word's lane, where the word is read from the list of words.
+lane_at : (s : List (List ℕ)) (n i : ℕ) (word : List ℕ) → get_elem? s n ≡ Some word → at (lane i s) n ≡ at word i
+lane_at [] n i word is = grind
+lane_at (_ ∷ _) zero i word is = grind
+lane_at (_ ∷ rest) (suc n) i word is = lane_at rest n i word is
+
+pub wide-columns-returns : wide-columns-returns-goal
+unfolding columns
+wide-columns-returns known i small = grind (lane_at, known.quarter-q.ensures.value i small, known.quarter-r.ensures.value i small, known.quarter-t.ensures.value i small, known.quarter-u.ensures.value i small)
+
+pub wide-diagonals-returns : wide-diagonals-returns-goal
+unfolding diagonals
+wide-diagonals-returns known i small = grind (lane_at, known.quarter-q.ensures.value i small, known.quarter-r.ensures.value i small, known.quarter-t.ensures.value i small, known.quarter-u.ensures.value i small)
+
+step : (n : ℕ) (s : List ℕ) → rounds (suc n) s ≡ rounds n (diagonals (columns s))
+unfolding rounds
+step _ _ = refl
+
+long : (s : List (List ℕ)) (i : ℕ) → length s ≡ 16 → length (lane i s) ≡ 16
+long s i is = rw (length-map s (λ (word : List ℕ). at word i)) is
+
+added : (x y : List (List ℕ)) (k i : ℕ) (a b sum : List ℕ) → get_elem? x k ≡ Some a → get_elem? y k ≡ Some b
+    → sum ≡ zip_with add a b → length a ≡ 8 → length b ≡ 8 → i < 8
+    → at sum i ≡ add (at (lane i x) k) (at (lane i y) k)
+added x y k i a b sum is_a is_b is long_a long_b small =
+    rw (in_lane add a b sum i is long_a long_b small, lane_at x k i a is_a, lane_at y k i b is_b) refl
+
+pub wide-add_words-returns : wide-add_words-returns-goal
+unfolding summed zip_with
+wide-add_words-returns known i small =
+    rw (spread (lane i known.args.x) (long _ _ known.ranges.x-length), spread (lane i known.args.y) (long _ _ known.ranges.y-length),
+        added known.args.x known.args.y 0 i _ _ _ known.element-x.is known.element-y.is known.add.ensures.value known.ranges-x.value-length known.ranges-y.value-length small,
+        added known.args.x known.args.y 1 i _ _ _ known.element-x-2.is known.element-y-2.is known.add-2.ensures.value known.ranges-x-2.value-length known.ranges-y-2.value-length small,
+        added known.args.x known.args.y 2 i _ _ _ known.element-x-3.is known.element-y-3.is known.add-3.ensures.value known.ranges-x-3.value-length known.ranges-y-3.value-length small,
+        added known.args.x known.args.y 3 i _ _ _ known.element-x-4.is known.element-y-4.is known.add-4.ensures.value known.ranges-x-4.value-length known.ranges-y-4.value-length small,
+        added known.args.x known.args.y 4 i _ _ _ known.element-x-5.is known.element-y-5.is known.add-5.ensures.value known.ranges-x-5.value-length known.ranges-y-5.value-length small,
+        added known.args.x known.args.y 5 i _ _ _ known.element-x-6.is known.element-y-6.is known.add-6.ensures.value known.ranges-x-6.value-length known.ranges-y-6.value-length small,
+        added known.args.x known.args.y 6 i _ _ _ known.element-x-7.is known.element-y-7.is known.add-7.ensures.value known.ranges-x-7.value-length known.ranges-y-7.value-length small,
+        added known.args.x known.args.y 7 i _ _ _ known.element-x-8.is known.element-y-8.is known.add-8.ensures.value known.ranges-x-8.value-length known.ranges-y-8.value-length small,
+        added known.args.x known.args.y 8 i _ _ _ known.element-x-9.is known.element-y-9.is known.add-9.ensures.value known.ranges-x-9.value-length known.ranges-y-9.value-length small,
+        added known.args.x known.args.y 9 i _ _ _ known.element-x-10.is known.element-y-10.is known.add-10.ensures.value known.ranges-x-10.value-length known.ranges-y-10.value-length small,
+        added known.args.x known.args.y 10 i _ _ _ known.element-x-11.is known.element-y-11.is known.add-11.ensures.value known.ranges-x-11.value-length known.ranges-y-11.value-length small,
+        added known.args.x known.args.y 11 i _ _ _ known.element-x-12.is known.element-y-12.is known.add-12.ensures.value known.ranges-x-12.value-length known.ranges-y-12.value-length small,
+        added known.args.x known.args.y 12 i _ _ _ known.element-x-13.is known.element-y-13.is known.add-13.ensures.value known.ranges-x-13.value-length known.ranges-y-13.value-length small,
+        added known.args.x known.args.y 13 i _ _ _ known.element-x-14.is known.element-y-14.is known.add-14.ensures.value known.ranges-x-14.value-length known.ranges-y-14.value-length small,
+        added known.args.x known.args.y 14 i _ _ _ known.element-x-15.is known.element-y-15.is known.add-15.ensures.value known.ranges-x-15.value-length known.ranges-y-15.value-length small,
+        added known.args.x known.args.y 15 i _ _ _ known.element-x-16.is known.element-y-16.is known.add-16.ensures.value known.ranges-x-16.value-length known.ranges-y-16.value-length small) refl
+
+pub wide-block8-loop-left-init : wide-block8-loop-left-init-goal
+wide-block8-loop-left-init known = (omega, λ i small. refl)
+
+pub wide-block8-loop-left-preserved : wide-block8-loop-left-preserved-goal
+wide-block8-loop-left-preserved known = (omega, λ i small.
+    rw (known.diagonals-s.ensures.value i small, known.columns.ensures.value i small) (let (_, same) = known.loop-left.invariant in grind (step, same i small)))
+
+splatted : (v : ℕ) (all : List ℕ) (i : ℕ) → all ≡ replicate 8 v → i < 8 → at all i ≡ v
+splatted v all i is small = rw is (grind (get_or-replicate))
+
+counters : (i : ℕ) → i < 8 → at [ 0, 1, 2, 3, 4, 5, 6, 7 ] i ≡ i
+counters zero _ = refl
+counters (suc zero) _ = refl
+counters (suc (suc zero)) _ = refl
+counters (suc (suc (suc zero))) _ = refl
+counters (suc (suc (suc (suc zero)))) _ = refl
+counters (suc (suc (suc (suc (suc zero))))) _ = refl
+counters (suc (suc (suc (suc (suc (suc zero)))))) _ = refl
+counters (suc (suc (suc (suc (suc (suc (suc zero))))))) _ = refl
+counters (suc (suc (suc (suc (suc (suc (suc (suc i)))))))) small = grind
+
+finished : (left : ℕ) (a b : List ℕ) → left ≡ 0 → rounds left a ≡ rounds 10 b → a ≡ rounds 10 b
+finished zero a b _ same = rw (sym (no_rounds a)) same
+finished (suc _) a b none _ = grind
+
+pub wide-block8-returns : wide-block8-returns-goal
+unfolding block
+wide-block8-returns known i small =
+    let counter : at known.add.result i ≡ known.args.counter + i
+        = rw (in_lane _ known.splat-13.result known.from_array.result known.add.result i known.add.ensures.value known.splat-13.range-length known.from_array.range-length small,
+              splatted _ known.splat-13.result i known.splat-13.ensures.value small,
+              known.from_array.ensures.value, counters i small) omega in
+    let (_, same) = known.loop-left.invariant in
+    rw (known.add_words.ensures.value i small, finished known.loop-left.left (lane i known.loop-left.s) _ grind (same i small),
+        starts known.args.key.now (known.args.counter + i) known.args.nonce.now grind grind,
+        counter,
+        splatted _ known.splat.result i known.splat.ensures.value small,
+        splatted _ known.splat-2.result i known.splat-2.ensures.value small,
+        splatted _ known.splat-3.result i known.splat-3.ensures.value small,
+        splatted _ known.splat-4.result i known.splat-4.ensures.value small,
+        splatted _ known.splat-5.result i known.splat-5.ensures.value small,
+        splatted _ known.splat-6.result i known.splat-6.ensures.value small,
+        splatted _ known.splat-7.result i known.splat-7.ensures.value small,
+        splatted _ known.splat-8.result i known.splat-8.ensures.value small,
+        splatted _ known.splat-9.result i known.splat-9.ensures.value small,
+        splatted _ known.splat-10.result i known.splat-10.ensures.value small,
+        splatted _ known.splat-11.result i known.splat-11.ensures.value small,
+        splatted _ known.splat-12.result i known.splat-12.ensures.value small,
+        splatted _ known.splat-14.result i known.splat-14.ensures.value small,
+        splatted _ known.splat-15.result i known.splat-15.ensures.value small,
+        splatted _ known.splat-16.result i known.splat-16.ensures.value small,
+        read _ 0 _ known.element-key.is,
+        read _ 1 _ known.element-key-2.is,
+        read _ 2 _ known.element-key-3.is,
+        read _ 3 _ known.element-key-4.is,
+        read _ 4 _ known.element-key-5.is,
+        read _ 5 _ known.element-key-6.is,
+        read _ 6 _ known.element-key-7.is,
+        read _ 7 _ known.element-key-8.is,
+        read _ 0 _ known.element-nonce.is,
+        read _ 1 _ known.element-nonce-2.is,
+        read _ 2 _ known.element-nonce-3.is) refl

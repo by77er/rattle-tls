@@ -1,0 +1,65 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Rounds {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.chacha20.crate.needs {𝓁} use
+    add_words-returns-goal, block-loop-left-preserved-goal, block-returns-goal, columns-returns-goal, diagonals-returns-goal
+from Rattle.chacha20.specs.ChaCha use at, block, columns, diagonals, rounds, start, summed
+from RattleGenerated.Prelude use ℕ, Some, ◌≡◌
+from native.List use get_elem?, get_or, length
+from std.List use List, [], ◌++◌, ◌∷◌
+from Prim.Native.Nat use suc, zero
+from std.Path use ap, refl
+
+pub read : (all : List ℕ) (i v : ℕ) → get_elem? all i ≡ Some v → at all i ≡ v
+read [] i v is = grind
+read (_ ∷ _) zero v is = grind
+read (_ ∷ rest) (suc i) v is = read rest i v is
+
+pub columns-returns : columns-returns-goal
+unfolding columns
+columns-returns known = grind
+
+pub diagonals-returns : diagonals-returns-goal
+unfolding diagonals
+diagonals-returns known = grind
+
+pub block-loop-left-preserved : block-loop-left-preserved-goal
+unfolding rounds
+block-loop-left-preserved known = grind
+
+-- A list of sixteen is its elements.
+pub spread : (s : List ℕ) → length s ≡ 16
+    → s ≡ [ at s 0, at s 1, at s 2, at s 3, at s 4, at s 5, at s 6, at s 7, at s 8, at s 9, at s 10, at s 11, at s 12, at s 13, at s 14, at s 15 ]
+spread (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ i ∷ j ∷ k ∷ l ∷ m ∷ n ∷ o ∷ p ∷ []) _ = refl
+spread s same = grind
+
+pub add_words-returns : add_words-returns-goal
+unfolding summed std.List.zip_with
+add_words-returns known =
+    rw (spread known.args.x grind, spread known.args.y grind) (grind read)
+
+spread8 : (s : List ℕ) → length s ≡ 8
+    → s ≡ [ at s 0, at s 1, at s 2, at s 3, at s 4, at s 5, at s 6, at s 7 ]
+spread8 (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ h ∷ []) _ = refl
+spread8 s same = grind
+
+spread3 : (s : List ℕ) → length s ≡ 3 → s ≡ [ at s 0, at s 1, at s 2 ]
+spread3 (a ∷ b ∷ c ∷ []) _ = refl
+spread3 s same = grind
+
+pub no_rounds : (s : List ℕ) → rounds 0 s ≡ s
+unfolding rounds
+no_rounds _ = refl
+
+pub starts : (key : List ℕ) (counter : ℕ) (nonce : List ℕ) → length key ≡ 8 → length nonce ≡ 3
+    → start key counter nonce
+      ≡ [ 1634760805, 857760878, 2036477234, 1797285236, at key 0, at key 1, at key 2, at key 3, at key 4, at key 5,
+          at key 6, at key 7, counter, at nonce 0, at nonce 1, at nonce 2 ]
+unfolding start
+starts key counter nonce eight three = ap (λ k. 1634760805 ∷ 857760878 ∷ 2036477234 ∷ 1797285236 ∷ k)
+    (rw (spread8 key eight, spread3 nonce three) refl)
+
+pub block-returns : block-returns-goal
+unfolding block
+block-returns known =
+    rw (starts known.args.key.now known.args.counter known.args.nonce.now grind grind)
+      (grind (no_rounds known.loop-left.s, read))

@@ -1,0 +1,33 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Streams {𝓁} ⦃this_target : ThisTarget⦄ where
+from Prim.Native.Nat use bit_xor
+from Rattle.chacha20.crate.needs {𝓁} use xor_stream-loop-i-preserved-goal
+from Rattle.chacha20.crate.proofs.Rounds use read
+from Rattle.chacha20.specs.ChaCha use at, block as block_of, stream
+from RattleGenerated.Prelude use ℕ, ◌+◌, ◌*◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≡◌, ◌≤◌, ◌⊎◌
+from native.Bool use eq_of_all_below
+from native.List use get_or, get_or-set-ne, get_or-set_same, length, length-set, set
+from std.List use List
+from std.Logic use inl, inr
+from std.Path use refl
+
+powers : (i : ℕ) → 256 ^ (i % 4) ≡ 2 ^ (8 * (i % 4))
+powers i = eq_of_all_below 4 (λ r. 256 ^ r) (λ r. 2 ^ (8 * r)) refl (i % 4) omega
+
+pub xor_stream-loop-i-preserved : xor_stream-loop-i-preserved-goal
+xor_stream-loop-i-preserved known =
+    let i = known.loop-i.i in
+    let (within, long, number, words, done, left) = known.loop-i.invariant in
+    let (now_words, now_number) : (known.if-i-number.words
+          ≡ block_of known.args.key.now (known.args.counter + i / 64) known.args.nonce.now)
+        × (known.if-i-number.number ≡ i / 64)
+        = elim known.if-i-number.branch [ inl way ↦ (grind, grind) | inr way ↦ (grind, grind) ] in
+    (grind, grind length-set, grind, rw now_number now_words,
+      λ j below. elim (cases j i (omega (below, known.i.is))) [
+        | inl before ↦ grind (get_or-set-ne, done j before)
+        | inr same ↦ rw (same, powers i) (grind (get_or-set_same, left i, read, now_words))
+      ],
+      λ j above. grind (get_or-set-ne, left j omega))
+  where
+    cases : (j i : ℕ) → j < i + 1 → (j < i) ⊎ (j ≡ i)
+    cases j i below = omega

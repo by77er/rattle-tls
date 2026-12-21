@@ -1,0 +1,34 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.chacha20.crate.given use block-given, wide-block8-given, xor_stream-given
+from Rattle.chacha20.specs.ChaCha use at, block as block_of, rounds, start, stream
+from Rattle.chacha20.specs.Lanes use lane
+from Prim.Native.Nat use bit_xor
+from RattleGenerated.Prelude use ℕ, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌≡◌, ◌≤◌
+from native.List use length
+
+abbrev pub block {𝓁} : block-given {𝓁, _}
+block = record {
+  loop-left = λ now. (now.left ≤ 10) × (rounds now.left now.s ≡ rounds 10 now.first);
+  loop-left-measure = λ now. now.left;
+}
+
+abbrev pub xor_stream {𝓁} : xor_stream-given {𝓁, _}
+xor_stream = record {
+  loop-i = λ now.
+      (now.i ≤ length now.args.data.old) × (length now.data.old ≡ length now.args.data.old)
+      × (now.number ≤ now.i / 64)
+      × (now.words ≡ block_of now.args.key.now (now.args.counter + now.number) now.args.nonce.now)
+      × ((j : ℕ) → j < now.i
+        → at now.data.old j
+          ≡ bit_xor (at now.args.data.old j) (stream now.args.key.now now.args.counter now.args.nonce.now j))
+      × ((j : ℕ) → now.i ≤ j → at now.data.old j ≡ at now.args.data.old j);
+  loop-i-measure = λ now. length now.args.data - now.i;
+}
+
+abbrev pub wide-block8 {𝓁} : wide-block8-given {𝓁, _}
+wide-block8 = record {
+  loop-left = λ now. (now.left ≤ 10)
+      × ((i : ℕ) → i < 8 → rounds now.left (lane i now.s) ≡ rounds 10 (lane i now.first));
+  loop-left-measure = λ now. now.left;
+}

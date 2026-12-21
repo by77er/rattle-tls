@@ -1,0 +1,85 @@
+//! Eight blocks at once. Each lane is one block, with a counter of its own.
+
+ghost { from Rattle.chacha20.specs.ChaCha use at, block, columns, diagonals, quarter, summed };
+ghost { from Rattle.chacha20.specs.Lanes use IsTurned, lane };
+
+use core::simd::Simd;
+
+pub type Lanes = Simd<u32, 8>;
+
+#[inline]
+fn turned<const LEFT: u32, const RIGHT: u32>(x: Lanes) -> Lanes
+    requires { (LEFT + RIGHT ≡ 32) × (0 < LEFT) × (0 < RIGHT) }
+    ensures { IsTurned LEFT x result }
+{
+    (x << Lanes::splat(LEFT)) + (x >> Lanes::splat(RIGHT))
+}
+
+#[inline]
+fn quarter(a: Lanes, b: Lanes, c: Lanes, d: Lanes) -> (Lanes, Lanes, Lanes, Lanes)
+    ensures {
+        (i : ℕ) → i < 8
+        → (at result.0 i, at result.1 i, at result.2 i, at result.3 i) ≡ quarter (at a i) (at b i) (at c i) (at d i)
+    }
+{
+    let a = a + b;
+    let d = turned::<16, 16>(d ^ a);
+    let c = c + d;
+    let b = turned::<12, 20>(b ^ c);
+    let a = a + b;
+    let d = turned::<8, 24>(d ^ a);
+    let c = c + d;
+    let b = turned::<7, 25>(b ^ c);
+    (a, b, c, d)
+}
+
+#[inline]
+fn columns(s: [Lanes; 16]) -> [Lanes; 16]
+    ensures { (i : ℕ) → i < 8 → lane i result ≡ columns (lane i s) }
+{
+    let q = quarter(s[0], s[4], s[8], s[12]);
+    let r = quarter(s[1], s[5], s[9], s[13]);
+    let t = quarter(s[2], s[6], s[10], s[14]);
+    let u = quarter(s[3], s[7], s[11], s[15]);
+    [q.0, r.0, t.0, u.0, q.1, r.1, t.1, u.1, q.2, r.2, t.2, u.2, q.3, r.3, t.3, u.3]
+}
+
+#[inline]
+fn diagonals(s: [Lanes; 16]) -> [Lanes; 16]
+    ensures { (i : ℕ) → i < 8 → lane i result ≡ diagonals (lane i s) }
+{
+    let q = quarter(s[0], s[5], s[10], s[15]);
+    let r = quarter(s[1], s[6], s[11], s[12]);
+    let t = quarter(s[2], s[7], s[8], s[13]);
+    let u = quarter(s[3], s[4], s[9], s[14]);
+    [q.0, r.0, t.0, u.0, u.1, q.1, r.1, t.1, t.2, u.2, q.2, r.2, r.3, t.3, u.3, q.3]
+}
+
+#[inline]
+fn add_words(x: [Lanes; 16], y: [Lanes; 16]) -> [Lanes; 16]
+    ensures { (i : ℕ) → i < 8 → lane i result ≡ summed (lane i x) (lane i y) }
+{
+    [x[0] + y[0], x[1] + y[1], x[2] + y[2], x[3] + y[3], x[4] + y[4], x[5] + y[5], x[6] + y[6], x[7] + y[7], x[8] + y[8], x[9] + y[9], x[10] + y[10], x[11] + y[11], x[12] + y[12], x[13] + y[13], x[14] + y[14], x[15] + y[15]]
+}
+
+/// The blocks of `counter` and the seven after it.
+pub fn block8(key: &[u32; 8], counter: u32, nonce: &[u32; 3]) -> [Lanes; 16]
+    requires { counter + 8 ≤ 4294967296 }
+    ensures { (i : ℕ) → i < 8 → lane i result ≡ block key.now (counter + i) nonce.now }
+{
+    let [k0, k1, k2, k3, k4, k5, k6, k7] = *key;
+    let [n0, n1, n2] = *nonce;
+    let first = [
+        Lanes::splat(0x61707865), Lanes::splat(0x3320646e), Lanes::splat(0x79622d32), Lanes::splat(0x6b206574),
+        Lanes::splat(k0), Lanes::splat(k1), Lanes::splat(k2), Lanes::splat(k3), Lanes::splat(k4), Lanes::splat(k5), Lanes::splat(k6), Lanes::splat(k7),
+        Lanes::splat(counter) + Lanes::from_array([0, 1, 2, 3, 4, 5, 6, 7]),
+        Lanes::splat(n0), Lanes::splat(n1), Lanes::splat(n2),
+    ];
+    let mut s = first;
+    let mut left: u32 = 10;
+    while left > 0 {
+        s = diagonals(columns(s));
+        left -= 1;
+    }
+    add_words(s, first)
+}

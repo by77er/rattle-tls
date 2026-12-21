@@ -1,0 +1,18 @@
+-- The RFC's own examples, computed from the specification. They check the specification, not the code.
+from Rattle.chacha20.specs.ChaCha use block, columns, diagonals, quarter, rounds, start, summed
+from RattleGenerated.Prelude use ◌≡◌, ◌∷◌
+from std.List use []
+from std.Path use refl
+
+-- 2.1.1
+quarter_example : quarter 286331153 16909060 2609737539 19088743 ≡ (3928658676, 3407673550, 1166100270, 1484899515)
+quarter_example = refl
+
+-- 2.3.2
+block_example :
+    block [ 50462976, 117835012, 185207048, 252579084, 319951120, 387323156, 454695192, 522067228 ] 1
+      [ 150994944, 1241513984, 0 ]
+    ≡ [ 3840405776, 358169553, 534581072, 3295748259, 3354710471, 57196595, 2594841092, 1315755203, 1180992210,
+        162176775, 98026004, 2718075865, 3516666549, 3108902622, 3900952779, 1312575650 ]
+unfolding block summed std.List.zip_with rounds diagonals start columns
+block_example = refl

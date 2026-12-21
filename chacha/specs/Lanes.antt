@@ -1,0 +1,10 @@
+-- Eight blocks side by side: each word is a vector of eight, and lane `i` of all sixteen words is one block.
+from Rattle.chacha20.specs.ChaCha use at, turned
+from RattleGenerated.Prelude use ℕ, ◌<◌, ◌≡◌
+from std.List use List, map
+
+abbrev pub lane : (i : ℕ) → List (List ℕ) → List ℕ
+lane i s = map (λ (word : List ℕ). at word i) s
+
+abbrev pub IsTurned : (by : ℕ) (from to : List ℕ) → Type 0
+IsTurned by from to = (i : ℕ) → i < 8 → at to i ≡ turned (at from i) by

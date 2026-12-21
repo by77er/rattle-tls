@@ -1,0 +1,92 @@
+//! ChaCha20 (RFC 8439), with a proof that it is what the RFC says.
+
+#![targets("x86_64-linux")]
+#![total]
+#![never_panics]
+
+pub mod wide;
+
+ghost { from Rattle.chacha20.specs.ChaCha use Encrypts, at, block, columns, diagonals, quarter, rounds, start, stream, summed };
+ghost { from Prim.Native.Nat use bit_xor };
+ghost { from native.List use length };
+
+pub type Words = [u32; 16];
+
+#[inline]
+fn quarter(a: u32, b: u32, c: u32, d: u32) -> (u32, u32, u32, u32)
+    ensures { result ≡ quarter a b c d }
+{
+    let a = a.wrapping_add(b);
+    let d = (d ^ a).rotate_left(16);
+    let c = c.wrapping_add(d);
+    let b = (b ^ c).rotate_left(12);
+    let a = a.wrapping_add(b);
+    let d = (d ^ a).rotate_left(8);
+    let c = c.wrapping_add(d);
+    let b = (b ^ c).rotate_left(7);
+    (a, b, c, d)
+}
+
+#[inline]
+fn columns(s: Words) -> Words
+    ensures { result ≡ columns s }
+{
+    let q = quarter(s[0], s[4], s[8], s[12]);
+    let r = quarter(s[1], s[5], s[9], s[13]);
+    let t = quarter(s[2], s[6], s[10], s[14]);
+    let u = quarter(s[3], s[7], s[11], s[15]);
+    [q.0, r.0, t.0, u.0, q.1, r.1, t.1, u.1, q.2, r.2, t.2, u.2, q.3, r.3, t.3, u.3]
+}
+
+#[inline]
+fn diagonals(s: Words) -> Words
+    ensures { result ≡ diagonals s }
+{
+    let q = quarter(s[0], s[5], s[10], s[15]);
+    let r = quarter(s[1], s[6], s[11], s[12]);
+    let t = quarter(s[2], s[7], s[8], s[13]);
+    let u = quarter(s[3], s[4], s[9], s[14]);
+    [q.0, r.0, t.0, u.0, u.1, q.1, r.1, t.1, t.2, u.2, q.2, r.2, r.3, t.3, u.3, q.3]
+}
+
+#[inline]
+fn add_words(x: Words, y: Words) -> Words
+    ensures { result ≡ summed x y }
+{
+    [x[0].wrapping_add(y[0]), x[1].wrapping_add(y[1]), x[2].wrapping_add(y[2]), x[3].wrapping_add(y[3]), x[4].wrapping_add(y[4]), x[5].wrapping_add(y[5]), x[6].wrapping_add(y[6]), x[7].wrapping_add(y[7]), x[8].wrapping_add(y[8]), x[9].wrapping_add(y[9]), x[10].wrapping_add(y[10]), x[11].wrapping_add(y[11]), x[12].wrapping_add(y[12]), x[13].wrapping_add(y[13]), x[14].wrapping_add(y[14]), x[15].wrapping_add(y[15])]
+}
+
+pub fn block(key: &[u32; 8], counter: u32, nonce: &[u32; 3]) -> Words
+    ensures { result ≡ block key.now counter nonce.now }
+{
+    let [k0, k1, k2, k3, k4, k5, k6, k7] = *key;
+    let [n0, n1, n2] = *nonce;
+    let first = [
+        0x61707865, 0x3320646e, 0x79622d32, 0x6b206574, k0, k1, k2, k3, k4, k5, k6, k7, counter, n0, n1, n2,
+    ];
+    let mut s = first;
+    let mut left: u32 = 10;
+    while left > 0 {
+        s = diagonals(columns(s));
+        left -= 1;
+    }
+    add_words(s, first)
+}
+
+/// Encrypts, or decrypts, in place.
+pub fn xor_stream(key: &[u32; 8], counter: u32, nonce: &[u32; 3], data: &mut [u8])
+    requires { counter + length data.old / 64 < 4294967296 }
+    ensures { Encrypts key.now counter nonce.now data.old data.new }
+{
+    let mut number = 0;
+    let mut i = 0;
+    let mut words = block(key, counter, nonce);
+    while i < data.len() {
+        if i / 64 != number {
+            number = i / 64;
+            words = block(key, counter + number as u32, nonce);
+        }
+        data[i] ^= ((words[i % 64 / 4] >> (8 * (i % 4) as u32)) % 256) as u8;
+        i += 1;
+    }
+}

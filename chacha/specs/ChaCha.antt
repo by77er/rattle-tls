@@ -1,0 +1,70 @@
+-- ChaCha20, as RFC 8439 has it in 2.1 to 2.4.
+from Rattle.core.specs.Numbers.Bits use little_endian, rotate_left
+from RattleGenerated.Prelude use ℕ, ◌+◌, ◌*◌, ◌/◌, ◌%◌, ◌^◌, ◌<◌, ◌≡◌
+from Prim.Native.Nat use bit_xor, suc, zero
+from native.List use get_or, length
+from std.List use List, [], ◌++◌, ◌∷◌, zip_with
+
+abbrev pub at : List ℕ → ℕ → ℕ
+at all i = get_or all i 0
+
+abbrev pub add : ℕ → ℕ → ℕ
+add x y = (x + y) % 2 ^ 32
+
+abbrev pub turned : (word by : ℕ) → ℕ
+turned word by = rotate_left 32 word by
+
+-- 2.1: the quarter round.
+abbrev pub quarter : (a b c d : ℕ) → ℕ × ℕ × ℕ × ℕ
+quarter a b c d =
+    let a = add a b in
+    let d = turned (bit_xor d a) 16 in
+    let c = add c d in
+    let b = turned (bit_xor b c) 12 in
+    let a = add a b in
+    let d = turned (bit_xor d a) 8 in
+    let c = add c d in
+    let b = turned (bit_xor b c) 7 in
+    (a, b, c, d)
+
+-- 2.3: four rounds on the columns, and then four on the diagonals.
+unfoldable pub columns : List ℕ → List ℕ
+columns s =
+    let q = quarter (at s 0) (at s 4) (at s 8) (at s 12) in
+    let r = quarter (at s 1) (at s 5) (at s 9) (at s 13) in
+    let t = quarter (at s 2) (at s 6) (at s 10) (at s 14) in
+    let u = quarter (at s 3) (at s 7) (at s 11) (at s 15) in
+    [ q.0, r.0, t.0, u.0, q.1, r.1, t.1, u.1, q.2, r.2, t.2, u.2, q.3, r.3, t.3, u.3 ]
+
+unfoldable pub diagonals : List ℕ → List ℕ
+diagonals s =
+    let q = quarter (at s 0) (at s 5) (at s 10) (at s 15) in
+    let r = quarter (at s 1) (at s 6) (at s 11) (at s 12) in
+    let t = quarter (at s 2) (at s 7) (at s 8) (at s 13) in
+    let u = quarter (at s 3) (at s 4) (at s 9) (at s 14) in
+    [ q.0, r.0, t.0, u.0, u.1, q.1, r.1, t.1, t.2, u.2, q.2, r.2, r.3, t.3, u.3, q.3 ]
+
+unfoldable pub rounds : ℕ → List ℕ → List ℕ
+rounds zero s = s
+rounds (suc n) s = rounds n (diagonals (columns s))
+
+unfoldable pub summed : (x y : List ℕ) → List ℕ
+summed x y = zip_with add x y
+
+-- 2.3: the constants, the key, the counter and the nonce.
+unfoldable pub start : (key : List ℕ) (counter : ℕ) (nonce : List ℕ) → List ℕ
+start key counter nonce =
+    1634760805 ∷ 857760878 ∷ 2036477234 ∷ 1797285236 ∷ key ++ counter ∷ nonce
+
+unfoldable pub block : (key : List ℕ) (counter : ℕ) (nonce : List ℕ) → List ℕ
+block key counter nonce = let s = start key counter nonce in summed (rounds 10 s) s
+
+-- 2.4: byte `i` of the stream, with each word's lowest byte first.
+abbrev pub stream : (key : List ℕ) (counter : ℕ) (nonce : List ℕ) (i : ℕ) → ℕ
+stream key counter nonce i =
+    at (block key (counter + i / 64) nonce) (i % 64 / 4) / 256 ^ (i % 4) % 256
+
+abbrev pub Encrypts : (key : List ℕ) (counter : ℕ) (nonce plain cipher : List ℕ) → Type 0
+Encrypts key counter nonce plain cipher =
+    (length cipher ≡ length plain)
+    × ((i : ℕ) → i < length plain → at cipher i ≡ bit_xor (at plain i) (stream key counter nonce i))
