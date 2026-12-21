@@ -4,7 +4,7 @@
 # It stays in the pinned line of rustls (such as 0.23) unless you name a version. It commits and deploys nothing.
 set -eu -o pipefail
 cd "$(dirname "$0")/.."; export PATH=$HOME/.local/bin:$PATH
-files="MODULE.bazel MODULE.bazel.lock"
+files="MODULE.bazel MODULE.bazel.lock Cargo.lock cargo-bazel-lock.json"
 [ -z "$(git status --porcelain $files)" ] || { echo "$files have changes that aren't committed"; exit 1; }
 trap '[ $? = 0 ] || echo "FAILED. To go back: git checkout $files"' EXIT
 
@@ -19,14 +19,19 @@ if not wanted:
     wanted = max((it["vers"] for it in lines if it["vers"].startswith(line) and not it["yanked"] and "-" not in it["vers"]), key=lambda it: int(it.rsplit(".", 1)[1]))
 print(f"rustls {old} -> {wanted}")
 pathlib.Path("MODULE.bazel").write_text(text.replace(f'"={old}"', f'"={wanted}"'))
-# Without its entry, the choice of all other crates is made anew.
-lock = pathlib.Path("MODULE.bazel.lock"); all_ = json.loads(lock.read_text())
-for name in [it for it in all_["moduleExtensions"] if "crate_universe" in it]: del all_["moduleExtensions"][name]
-lock.write_text(json.dumps(all_, indent=2) + "\n")
 PY
 run() { if [ -x ~/.local/bin/heavy ]; then heavy mid 8 "$@"; else "$@"; fi; }
+# `full` lets Cargo choose the newest version of every crate that the specs allow.
+CARGO_BAZEL_REPIN=full run bazel build --jobs=6 //tls:engine
 run bazel build --jobs=6 //examples/server //examples/client //examples/client:client.proved //tls:rattle_tls
-git diff -U0 MODULE.bazel.lock | grep -o '^[-+].*crates\.io/crates/[^"]*/download' | sed -E 's/^([-+]).*crates\/([^/]*)\/([^/]*)\/download/\1 \2 \3/' | sort -u -k2 || true
+python3 - <<'PY'
+import re, subprocess
+def crates(text): return dict(re.findall(r'name = "([^"]+)"\nversion = "([^"]+)"\nsource = "registry', text))
+old = crates(subprocess.run(["git", "show", "HEAD:Cargo.lock"], capture_output=True, text=True).stdout)
+new = crates(open("Cargo.lock").read())
+for name in sorted(old.keys() | new.keys()):
+    if old.get(name) != new.get(name): print(f"{name}: {old.get(name, '-')} -> {new.get(name, '-')}")
+PY
 tests/run.py
 tests/browsers.py
 tools/advisories.py

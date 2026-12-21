@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Asks OSV (https://osv.dev) for known holes in the crates that MODULE.bazel.lock pins, and crates.io for newer versions.
+"""Asks OSV (https://osv.dev) for known holes in the crates that Cargo.lock pins, and crates.io for newer versions.
 
     advisories.py            Prints what it finds. It ends with 1 if there is a hole, and with 2 if it can't tell.
     advisories.py --into D   Also writes D/report.txt, and D/LOOK-HERE.txt if somebody has to act. It does nothing if
@@ -19,8 +19,8 @@ def ask(address, body=None):
 def number(version): return tuple(int(part) for part in version.split("+")[0].split("."))
 
 def pinned():
-    lock = (root / "MODULE.bazel.lock").read_text()
-    crates = sorted(set(re.findall(r"crates\.io/crates/([A-Za-z0-9_-]+)/([0-9][^/\"]*)/download", lock)))
+    lock = (root / "Cargo.lock").read_text()
+    crates = sorted(set(re.findall(r'name = "([A-Za-z0-9_-]+)"\nversion = "([^"]+)"\nsource = "registry', lock)))
     names = {name for name, _ in crates}
     assert all(name in names for name in WATCHED), "the lock file lacks a crate that this library uses"
     return crates
@@ -52,7 +52,7 @@ def main():
     if into:
         into.mkdir(parents=True, exist_ok=True)
         # A new lock file is checked at once.
-        if stamp.exists() and time.time() - stamp.stat().st_mtime < 20 * 3600 and stamp.stat().st_mtime > (root / "MODULE.bazel.lock").stat().st_mtime:
+        if stamp.exists() and time.time() - stamp.stat().st_mtime < 20 * 3600 and stamp.stat().st_mtime > (root / "Cargo.lock").stat().st_mtime:
             return 0
     try:
         lines, holes = check()
