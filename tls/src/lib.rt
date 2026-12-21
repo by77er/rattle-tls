@@ -10,7 +10,8 @@ pub mod limits;
 pub mod settings;
 pub mod stream;
 
-pub use limits::{Alarm, Limited};
+pub use limits::Limited;
+pub use rattle_transport::{Alarm, Clock};
 pub use settings::{Acceptor, Clients, Connector};
 pub use stream::{Error, Phase, TlsStream};
 pub use rattle_transport::Transport;

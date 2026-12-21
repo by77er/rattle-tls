@@ -30,7 +30,8 @@ A program that uses it names it in its `rattle_binary`: `axioms = ["rattle_tls"]
   other side's own certificate.
 - **Limits of time are the caller's**, since the library knows no runtime. `examples/server` has all three:
   - the runtime's own timeout around `accept` or `connect`, for the whole handshake
-  - `Limited` between the socket and TLS, which ends a connection on which no byte moves, or a write that is stuck
+  - `Limited` between the socket and TLS, which ends a connection on which no byte moves, or a write that is stuck.
+    It takes a `Clock` from `rattle-transport`, the same as HTTP/2's idle limit
   - a count of the connections
 - **Limits of work are built in:** a handshake may take 256 KiB, and a poll goes to the socket at most 64 times before
   other tasks have their turn.
@@ -40,7 +41,8 @@ A program that uses it names it in its `rattle_binary`: `axioms = ["rattle_tls"]
 - No count from rustls or the socket is used before it is checked, so no index goes wrong and nothing here panics on it.
 - A read gives 0 only if the state is `Ended`. The end of the socket's bytes alone never leads there.
 - After a failed read, a read or write gives nothing but an error.
-- Each poll ends, whatever the peer sends, if the transport's own polls and the library's calls do.
+- Each poll of a `TlsStream` ends, whatever the peer sends, if the transport's own polls and the library's calls do.
+  `Limited`'s do if the clock's alarms do.
 - A stream comes out of the handshake only as `Open`. Until then, its protocol and peer are empty.
 
 **Not proved:** that rustls is right, that a connection ever gets anywhere, and that the settings reach rustls as written. The

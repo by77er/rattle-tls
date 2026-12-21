@@ -1,22 +1,14 @@
 //! Limits of time for what carries the bytes. They know no runtime: the caller brings the clock.
 
-use rattle_transport::Transport;
+use rattle_transport::{Alarm, Clock, Transport};
+use std::future::Future;
 use std::io;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-/// A timer of the caller's runtime.
-pub trait Alarm {
-    /// Sets it to go off after `time`, in place of what it was set to.
-    #[unconfined]
-    fn set(&mut self, time: Duration);
-
-    /// Is ready once it has gone off, and otherwise wakes the task then.
-    #[unconfined]
-    fn poll(&mut self, context: &mut Context<'_>) -> Poll<()>;
-}
-
 /// A transport that fails with `TimedOut` when it stands still. Put it between the socket and TLS.
+///
+/// If the clock can't wait, there are no limits.
 ///
 /// - A read fails if no byte has moved, in either direction, for `limit`. It may take up to twice as long to notice.
 /// - A write, flush or close fails if it has waited for `limit`, even if the peer keeps talking.
@@ -24,13 +16,14 @@ pub trait Alarm {
 /// A peer that sends one byte now and then stays. So also give the whole handshake a limit, with the runtime's own
 /// timeout around `accept` or `connect`, and count the connections.
 #[derive(Drop)]
-pub struct Limited<T: Transport + Drop, A: Alarm + Drop> {
+pub struct Limited<T: Transport + Drop, C: Clock + Drop> {
     below: T,
-    limit: Duration,
-    idle: A,
-    stuck: A,
-    is_idle_set: bool,
-    is_stuck_set: bool,
+    /// In milliseconds.
+    limit: u64,
+    clock: C,
+    /// Set while a read waits, and while a write is stuck.
+    idle: Option<Alarm>,
+    stuck: Option<Alarm>,
     /// Bytes have moved since `idle` was set.
     has_moved: bool,
     /// Reading, or writing, has failed here, and so does every later try.
@@ -38,21 +31,31 @@ pub struct Limited<T: Transport + Drop, A: Alarm + Drop> {
     write_is_over: bool,
 }
 
+/// Whether the alarm has rung. If it hasn't, it wakes the task when it does.
+#[partial]
+#[unconfined]
+fn rings(alarm: &mut Option<Alarm>, context: &mut Context<'_>) -> bool {
+    match alarm {
+        Some(alarm) => alarm.as_mut().poll(context).is_ready(),
+        None => false,
+    }
+}
+
 #[total]
 fn late() -> io::Error {
     io::Error::from(io::ErrorKind::TimedOut)
 }
 
-impl<T: Transport + Drop, A: Alarm + Drop> Limited<T, A> {
-    /// The two alarms are alike, one for reads and one for writes.
-    pub fn new(below: T, limit: Duration, idle: A, stuck: A) -> Limited<T, A> {
+impl<T: Transport + Drop, C: Clock + Drop> Limited<T, C> {
+    pub fn new(below: T, limit: Duration, clock: C) -> Limited<T, C> {
+        let limit = limit.as_millis();
+        let limit = if limit < u64::MAX as u128 { limit as u64 } else { u64::MAX };
         Limited {
             below,
             limit,
-            idle,
-            stuck,
-            is_idle_set: false,
-            is_stuck_set: false,
+            clock,
+            idle: None,
+            stuck: None,
             has_moved: false,
             read_is_over: false,
             write_is_over: false,
@@ -60,46 +63,44 @@ impl<T: Transport + Drop, A: Alarm + Drop> Limited<T, A> {
     }
 
     /// Whether a read that waits has waited too long.
-    #[total]
+    #[partial]
     #[unconfined]
     fn is_idle(&mut self, context: &mut Context<'_>) -> bool {
-        if !self.is_idle_set {
-            self.is_idle_set = true;
+        if self.idle.is_none() {
             self.has_moved = false;
-            self.idle.set(self.limit);
+            self.idle = self.clock.alarm(self.limit);
         }
-        if self.idle.poll(context).is_pending() {
+        if !rings(&mut self.idle, context) {
             return false;
         }
         if !self.has_moved {
             return true;
         }
         self.has_moved = false;
-        self.idle.set(self.limit);
-        self.idle.poll(context).is_ready()
+        self.idle = self.clock.alarm(self.limit);
+        rings(&mut self.idle, context)
     }
 
     /// Whether a write that waits has waited too long.
-    #[total]
+    #[partial]
     #[unconfined]
     fn is_stuck(&mut self, context: &mut Context<'_>) -> bool {
-        if !self.is_stuck_set {
-            self.is_stuck_set = true;
-            self.stuck.set(self.limit);
+        if self.stuck.is_none() {
+            self.stuck = self.clock.alarm(self.limit);
         }
-        self.stuck.poll(context).is_ready()
+        rings(&mut self.stuck, context)
     }
 
-    /// Bytes have moved.
-    #[total]
+    /// Bytes have moved. Dropping an alarm runs the runtime's own code, so this ends only if that does.
+    #[partial]
     fn went(&mut self) {
         self.has_moved = true;
-        self.is_stuck_set = false;
+        self.stuck = None;
     }
 }
 
-impl<T: Transport + Drop, A: Alarm + Drop> Transport for Limited<T, A> {
-    #[total]
+impl<T: Transport + Drop, C: Clock + Drop> Transport for Limited<T, C> {
+    #[partial]
     #[unconfined]
     fn poll_read(&mut self, context: &mut Context<'_>, buffer: &mut [u8]) -> Poll<io::Result<usize>> {
         if self.read_is_over {
@@ -115,7 +116,7 @@ impl<T: Transport + Drop, A: Alarm + Drop> Transport for Limited<T, A> {
         result
     }
 
-    #[total]
+    #[partial]
     #[unconfined]
     fn poll_write(&mut self, context: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
         if self.write_is_over {
@@ -131,7 +132,7 @@ impl<T: Transport + Drop, A: Alarm + Drop> Transport for Limited<T, A> {
         result
     }
 
-    #[total]
+    #[partial]
     #[unconfined]
     fn poll_flush(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
         if self.write_is_over {
@@ -139,7 +140,7 @@ impl<T: Transport + Drop, A: Alarm + Drop> Transport for Limited<T, A> {
         }
         let result = self.below.poll_flush(context);
         if result.is_ready() {
-            self.is_stuck_set = false;
+            self.stuck = None;
         } else if self.is_stuck(context) {
             self.write_is_over = true;
             return Poll::Ready(Err(late()));
@@ -147,7 +148,7 @@ impl<T: Transport + Drop, A: Alarm + Drop> Transport for Limited<T, A> {
         result
     }
 
-    #[total]
+    #[partial]
     #[unconfined]
     fn poll_close(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
         if self.write_is_over {
@@ -155,7 +156,7 @@ impl<T: Transport + Drop, A: Alarm + Drop> Transport for Limited<T, A> {
         }
         let result = self.below.poll_close(context);
         if result.is_ready() {
-            self.is_stuck_set = false;
+            self.stuck = None;
         } else if self.is_stuck(context) {
             self.write_is_over = true;
             return Poll::Ready(Err(late()));

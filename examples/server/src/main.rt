@@ -9,19 +9,18 @@
 #![targets("x86_64-linux")]
 
 use rattle_async::net::TcpStream;
-use rattle_async::time::{Sleep, timeout};
+use rattle_async::time::timeout;
 use rattle_async::{Handle, Runtime};
 use rattle_h2::{Body, Field, Request, Reset, Response, Server};
-use rattle_tls::{Acceptor, Alarm, Clients, Limited, TlsStream, Transport};
+use rattle_tls::{Acceptor, Alarm, Clients, Clock, Limited, TlsStream, Transport};
 use std::boxed::Box;
-use std::future::{Future, poll_fn};
+use std::future::poll_fn;
 use std::net::{Ipv4Addr, Shutdown, SocketAddr};
-use std::pin::Pin;
 use std::string::String;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use std::vec::Vec;
 use std::{env, format, fs, io, println};
 
@@ -54,30 +53,29 @@ impl Transport for Socket {
     }
 }
 
-#[derive(Drop)]
-struct Timer {
+/// The runtime's time, for `Limited`.
+#[derive(Clone, Drop)]
+struct Ticks {
     handle: Handle,
-    sleep: Option<Pin<Box<Sleep>>>,
+    begun: Instant,
 }
 
-impl Alarm for Timer {
+impl Clock for Ticks {
     #[partial]
     #[unconfined]
-    fn set(&mut self, time: Duration) {
-        self.sleep = Some(Box::pin(self.handle.sleep(time)));
+    fn millis(&self) -> u64 {
+        let millis = self.begun.elapsed().as_millis();
+        if millis > u64::MAX as u128 { u64::MAX } else { millis as u64 }
     }
 
     #[partial]
     #[unconfined]
-    fn poll(&mut self, context: &mut Context<'_>) -> Poll<()> {
-        match &mut self.sleep {
-            Some(sleep) => Sleep::poll(sleep.as_mut(), context),
-            None => Poll::Pending,
-        }
+    fn alarm(&self, millis: u64) -> Option<Alarm> {
+        Some(Box::pin(self.handle.sleep(Duration::from_millis(millis))))
     }
 }
 
-type Stream = TlsStream<Limited<Socket, Timer>>;
+type Stream = TlsStream<Limited<Socket, Ticks>>;
 
 /// What one client may take of us.
 #[derive(Clone, Copy)]
@@ -164,8 +162,8 @@ async fn answer_old(mut stream: Stream) -> Result<(), rattle_tls::Error> {
 #[partial]
 #[unconfined]
 async fn talk(handle: Handle, acceptor: Arc<Acceptor>, limits: Limits, _place: Place, stream: TcpStream) {
-    let timer = || Timer { handle: handle.clone(), sleep: None };
-    let below = Limited::new(Socket(stream), limits.idle, timer(), timer());
+    let ticks = Ticks { handle: handle.clone(), begun: Instant::now() };
+    let below = Limited::new(Socket(stream), limits.idle, ticks);
     let stream = match timeout(&handle, limits.handshake, acceptor.accept(below)).await {
         Ok(Ok(stream)) => stream,
         Err(_) => {

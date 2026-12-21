@@ -43,7 +43,7 @@
 
 **Limits.** The library knows no runtime, as is usual in Rust, so time comes from the caller.
 - **In the library:** a handshake may take 256 KiB, and a poll goes to the socket at most 64 times before other tasks get their turn. It's proved that each poll ends.
-- **`Limited`,** a small wrapper around the socket, ends a connection on which no byte moves for a set time, and a write that is stuck. The caller brings the timer.
+- **`Limited`,** a small wrapper around the socket, ends a connection on which no byte moves for a set time, and a write that is stuck. It takes the same `Clock` as HTTP/2, from `rattle-transport`, which the caller's runtime implements.
 - **In the server:** a time for the whole handshake, which the runtime's own timeout gives, and a count of connections. The example has both.
 - **A request that is still being worked on** is cut off too, if no byte moves for the whole time. HTTP/2 has no pings yet, so the example allows two minutes.
 
