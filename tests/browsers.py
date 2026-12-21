@@ -104,12 +104,13 @@ class Firefox:
             "app.update.enabled": False, "browser.shell.checkDefaultBrowser": False}
         (profile / "user.js").write_text("".join(f"user_pref({json.dumps(key)}, {json.dumps(value)});\n" for key, value in settings.items()))
         self.process = subprocess.Popen([tools / "firefox/firefox/firefox", "--headless", "--marionette", "--remote-allow-system-access", "--no-remote", "--profile", profile],
-                                        env=env, stdout=open(here / f"{name}.log", "w"), stderr=subprocess.STDOUT)
+                                        env=env | {"MOZ_REMOTE_ALLOW_SYSTEM_ACCESS": "1"}, stdout=open(here / f"{name}.log", "w"), stderr=subprocess.STDOUT)
         for _ in range(300):
             try: self.socket = socket.create_connection(("127.0.0.1", port)); break
             except OSError: time.sleep(0.1)
+        self.socket.settimeout(40)
         self.file = self.socket.makefile("rb"); self.count = 0
-        self.next(); self.call("WebDriver:NewSession", capabilities={"alwaysMatch": {"pageLoadStrategy": "normal"}})
+        self.next(); self.call("WebDriver:NewSession", capabilities={"alwaysMatch": {"pageLoadStrategy": "normal", "timeouts": {"pageLoad": 15000, "script": 10000}}})
     def next(self):
         length = b""
         while (it := self.file.read(1)) != b":":
@@ -127,12 +128,18 @@ class Firefox:
     def get(self, url):
         try: self.call("WebDriver:Navigate", url=url)
         except RuntimeError as error: return str(error)
+        except TimeoutError: return "no answer from Firefox in 40 s"
         page = self.run("return " + PAGE)
         self.call("Marionette:SetContext", value="chrome")
         safe = self.run("const it = gBrowser.securityUI.secInfo; return [it.protocolVersion, it.keaGroupName, it.cipherName]")
         self.call("Marionette:SetContext", value="content")
         return page, safe
     def end(self): self.process.kill(); self.process.wait()
+
+def refused(port, page, reason):
+    """No page, and the server's own log says why. Firefox tries again a dozen times and then shows nothing."""
+    log = (here / f"{port}.log").read_text()
+    return f"{page} | server: {reason in log}"
 
 def java(*options):
     program = next((tools / "jdk").glob("*/bin/java"))
@@ -151,16 +158,16 @@ try:
     other.end(); running.remove(other)
     running.append(firefox := Firefox("firefox", True))
     check("Firefox", firefox.get(f"https://localhost:{OPEN}/"), "HTTP/2 over TLS", " h2", "4", "mlkem768x25519")
-    check("Firefox, a server that needs a certificate", firefox.get(f"https://localhost:{KNOWN}/"), "rror", refused=["Hello"])
+    check("Firefox, a server that needs a certificate", refused(KNOWN, firefox.get(f"https://localhost:{KNOWN}/"), "peer sent no certificates"), "server: True", refused=["Hello"])
     firefox.end(); running.remove(firefox)
     running.append(alice := Firefox("firefox-alice", True, "alice"))
     check("Firefox with a client certificate", alice.get(f"https://localhost:{KNOWN}/"), "Your certificate has", refused=["has 0 bytes"])
     alice.end(); running.remove(alice)
     running.append(mallory := Firefox("firefox-mallory", True, "mallory"))
-    check("Firefox with one that was taken back", mallory.get(f"https://localhost:{KNOWN}/"), "rror", refused=["Hello"])
+    check("Firefox with one that was taken back", refused(KNOWN, mallory.get(f"https://localhost:{KNOWN}/"), "Revoked"), "server: True", refused=["Hello"])
     mallory.end(); running.remove(mallory)
     running.append(other := Firefox("firefox-stranger", False))
-    check("Firefox that doesn't trust the authority", other.get(f"https://localhost:{OPEN}/"), "rror", refused=["Hello"])
+    check("Firefox that doesn't trust the authority", other.get(f"https://localhost:{OPEN}/"), "insecure certificate", refused=["Hello"])
     other.end(); running.remove(other)
     check("Java 27", java(), "HTTP_2 TLSv1.3", "HTTP/2 over TLS")
     check("Java 27, with quantum-safe key exchange only", java("-Djdk.tls.namedGroups=X25519MLKEM768"), "HTTP_2 TLSv1.3", "HTTP/2 over TLS")

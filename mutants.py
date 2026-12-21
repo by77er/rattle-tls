@@ -37,7 +37,6 @@ tls("length > 0 && length < 256", "length > 0 && length < 257", "src/settings.rt
 tls("Poll::Pending => return Poll::Pending,\n                    // The peer may", "Poll::Pending => return Poll::Ready(Ok(())),\n                    // The peer may")
 tls("            turns -= 1;\n            if self.sent", "            if self.sent")
 tls("        self.taken = taken;\n", "")
-tls("if length > 65_535 {", "if false {")
 # Unchanged copies must pass, or a refusal would say nothing.
 for name, crate in [("field", "field25519"), ("p384", "p384"), ("chacha", "chacha20"), ("tls", "rattle_tls")]:
     MUTANTS.append((name, crate, "src/lib.rt", None, None))

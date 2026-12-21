@@ -264,8 +264,32 @@ impl<T: Transport + Drop> TlsStream<T> {
         ensures { result ≡ Ready (Ok tt) → self.new.phase ≡ Open }
     {
         let result = self.try_shake(context);
+        if let Poll::Ready(Err(_)) = &result {
+            self.linger(context);
+        }
         self.wake(context);
         result
+    }
+
+    /// After a handshake failed, gives the peer its best chance to learn why. If what it sent is left unread when the
+    /// socket closes, the system may answer with a reset, and the peer may then lose the alert.
+    #[total]
+    #[unconfined]
+    fn linger(&mut self, context: &mut Context<'_>)
+        ensures { self.new.phase ≡ self.old.phase }
+    {
+        if !self.mute {
+            let _ = self.push(context);
+            let _ = self.below.poll_close(context);
+        }
+        let mut turns = TURNS;
+        while turns > 0 {
+            turns -= 1;
+            match self.below.poll_read(context, &mut self.input) {
+                Poll::Ready(Ok(count)) if count > 0 => {}
+                _ => return,
+            }
+        }
     }
 
     #[total]
