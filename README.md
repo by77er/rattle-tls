@@ -3,9 +3,26 @@
 TLS 1.3 for programs in Rattle, server and client, over any byte stream. [rustls](https://github.com/rustls/rustls) does
 the TLS and AWS-LC the cryptography. This library is the thin part around them: it moves bytes and keeps the states apart.
 
-**Don't protect real traffic with it yet.** It is new. An AI has reviewed `tls/engine/engine.rs` and
-`tls/src/engine.rt`, and what it found is fixed, but no person has reviewed anything here. The reasons for the design are in
-`C:\Users\bit\Claude\rattle-tls\RESEARCH.md`.
+**Don't protect real traffic with it.** This is a research project, unofficial and not affiliated with or endorsed by
+Anthropic. Rattle itself is a research preview. An AI has reviewed `tls/engine/engine.rs` and `tls/src/engine.rt`, and
+what it found is fixed, but no person has reviewed anything here. Why it is built this way, and what was checked, is in
+[RESEARCH.md](RESEARCH.md).
+
+```rust
+use rattle_tls::{Acceptor, Clients, Connector};
+
+// A server. `socket` is any `Transport`, such as a TCP connection of your runtime.
+let acceptor = Acceptor::new(&chain_pem, &key_pem, Clients::Unknown, &[b"h2", b"http/1.1"])?;
+let mut stream = acceptor.accept(socket).await?;
+let count = poll_fn(|context| stream.read(context, &mut buffer)).await?;
+
+// A client that trusts the system's roots and has no certificate of its own.
+let connector = Connector::new(&[], &[], &[], &[b"h2"])?;
+let stream = connector.connect("example.com", socket).await?;
+assert_eq!(stream.protocol(), b"h2");
+```
+
+A program that uses it names it in its `rattle_binary`: `axioms = ["rattle_tls"]`, and `foreign_stack = 1048576`.
 
 - **`Acceptor` and `Connector`** hold the settings: certificates and keys as PEM text, the roots to trust, and the names
   for ALPN. A server can also ask for client certificates (`Clients::Known` or `Clients::Asked`), with revocation lists.
@@ -17,7 +34,6 @@ the TLS and AWS-LC the cryptography. This library is the thin part around them: 
   - a count of the connections
 - **Limits of work are built in:** a handshake may take 256 KiB, and a poll goes to the socket at most 64 times before
   other tasks have their turn.
-- **Give the program room for foreign code:** `foreign_stack = 1048576`. A program lists `axioms = ["rattle_tls"]`.
 
 ## What is proved
 
@@ -33,6 +49,13 @@ is ordinary safe Rust, so it needs reading and tests.
 
 **Good to know:** keys aren't wiped from memory after use. A failed private key or list never shows up in an error's text.
 
+## Building
+
+It needs Bazel, Python 3, and [Rattle](https://github.com/anthropics/rattle) at commit `3237c1496`, built as its README
+says, in `../ext/rattle/rattle`. `rattle-transport`, and for the examples `rattle-async` and `rattle-h2`, come from GitHub
+at the commits in `MODULE.bazel`. The tests also need `curl`, `openssl` and Java 21. `tests/browsers.py` takes Chrome,
+Firefox, Java 27 and NSS's tools from a folder that its first lines describe.
+
 ## Trying it
 
 | Command | What it does |
@@ -43,8 +66,14 @@ is ordinary safe Rust, so it needs reading and tests.
 | `./tests/browsers.py` | Chrome, Firefox and Java 27, each in its own folder with a new profile |
 | `./tests/hostile.py` | Thousands of slow clients, clients that take nothing, key updates, 4 GiB, many handshakes |
 | `./mutants.py` | Breaks the code in one place at a time. The proofs must refuse each version |
-| `./tools/advisories.py` | Asks OSV for known holes in the pinned crates. A cron job in WSL runs it daily, and writes to `C:\Users\bit\Claude\rattle-tls\advisories`: `report.txt`, and `LOOK-HERE.txt` if somebody has to act |
+| `./tools/advisories.py [--into FOLDER]` | Asks OSV for known holes in the pinned crates. With `--into`, from cron every hour, it checks once a day and writes `report.txt`, and `LOOK-HERE.txt` if somebody has to act |
 | `./tools/update.sh` | Moves to the newest versions, then builds, proves and tests. It commits and deploys nothing |
 
-The other folders are experiments: `field`, `p384`, `chacha`, `foreign`, `bench` and `timing` asked how hard our own
-cryptography would be. Nothing uses them.
+`experiments/` asked how hard our own cryptography would be: `field`, `p384` and `chacha` are proved, `foreign`, `bench` and
+`timing` measure. Nothing uses them.
+
+## Licence
+
+Apache-2.0, as Rattle. A program built with this library also contains rustls, rustls-webpki and rustls-native-certs
+(Apache-2.0, ISC or MIT) and AWS-LC (Apache-2.0 and ISC, with parts under the OpenSSL and SSLeay licences). A binary that
+you distribute must carry their notices too.

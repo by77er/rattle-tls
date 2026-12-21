@@ -7,11 +7,11 @@ load("@rattle//bazel:rules.bzl", "rattle_binary")
         proved = proved,
         whole_program = True,
         deps = [
-            "//chacha:chacha20",
-            "//field:field25519",
-            "//p384",
+            "//experiments/chacha:chacha20",
+            "//experiments/field:field25519",
+            "//experiments/p384",
             "@rattle//library/std",
         ],
     )
-    for name, proved in [("bench", False), ("bench.proved", True)]
+    for name, proved in [("bench", False)]
 ]

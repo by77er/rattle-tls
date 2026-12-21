@@ -7,15 +7,15 @@ of one library. `JOBS` is how many proofs run at once, of up to 2 GB each.
 import concurrent.futures as futures, os, pathlib, shutil, subprocess, sys
 root = pathlib.Path(__file__).resolve().parent
 MUTANTS = [
-    ("field", "field25519", "src/lib.rt", "+ 19 * (r4 >> 51)", "+ 18 * (r4 >> 51)"),
-    ("field", "field25519", "src/lib.rt", "let r3 = r3 + (r2 >> 51);", "let r3 = r3 + (r2 >> 52);"),
-    ("field", "field25519", "src/lib.rt", "wide(a4, c1)", "wide(a4, b1)"),
-    ("p384", "p384", "src/lib.rt", "over as u64 + more as u64", "more as u64"),
-    ("p384", "p384", "src/lib.rt", "0xffff_ffff_ffff_fffe", "0xffff_ffff_ffff_ffff"),
-    ("p384", "p384", "src/lib.rt", "t6.borrowing_sub(0, less)", "t5.borrowing_sub(P3, less)"),
-    ("p384", "p384", "src/lib.rt", "y ^ (mask & (x ^ y))", "x ^ (mask & (x ^ y))"),
+    ("experiments/field", "field25519", "src/lib.rt", "+ 19 * (r4 >> 51)", "+ 18 * (r4 >> 51)"),
+    ("experiments/field", "field25519", "src/lib.rt", "let r3 = r3 + (r2 >> 51);", "let r3 = r3 + (r2 >> 52);"),
+    ("experiments/field", "field25519", "src/lib.rt", "wide(a4, c1)", "wide(a4, b1)"),
+    ("experiments/p384", "p384", "src/lib.rt", "over as u64 + more as u64", "more as u64"),
+    ("experiments/p384", "p384", "src/lib.rt", "0xffff_ffff_ffff_fffe", "0xffff_ffff_ffff_ffff"),
+    ("experiments/p384", "p384", "src/lib.rt", "t6.borrowing_sub(0, less)", "t5.borrowing_sub(P3, less)"),
+    ("experiments/p384", "p384", "src/lib.rt", "y ^ (mask & (x ^ y))", "x ^ (mask & (x ^ y))"),
 ]
-def add(path, old, new): MUTANTS.append(("chacha", "chacha20", path, old, new))
+def add(path, old, new): MUTANTS.append(("experiments/chacha", "chacha20", path, old, new))
 add("src/lib.rt", "(b ^ c).rotate_left(12)", "(b ^ c).rotate_left(11)")
 add("src/lib.rt", "quarter(s[2], s[7], s[8], s[13])", "quarter(s[2], s[7], s[13], s[8])")
 add("src/lib.rt", "counter + number as u32", "counter")
@@ -38,7 +38,7 @@ tls("Poll::Pending => return Poll::Pending,\n                    // The peer may
 tls("            turns -= 1;\n            if self.sent", "            if self.sent")
 tls("        self.taken = taken;\n", "")
 # Unchanged copies must pass, or a refusal would say nothing.
-for name, crate in [("field", "field25519"), ("p384", "p384"), ("chacha", "chacha20"), ("tls", "rattle_tls")]:
+for name, crate in [("experiments/field", "field25519"), ("experiments/p384", "p384"), ("experiments/chacha", "chacha20"), ("tls", "rattle_tls")]:
     MUTANTS.append((name, crate, "src/lib.rt", None, None))
 
 def copy(n):
@@ -62,7 +62,7 @@ def trial(n):
     text = out.stdout + out.stderr
     return n, "passes its trial" in text, next((l for l in text.splitlines() if l.startswith("error")), "")
 
-which = [n for n, it in enumerate(MUTANTS) if not sys.argv[1:] or it[0] in sys.argv[1:] or str(n) in sys.argv[1:]]
+which = [n for n, it in enumerate(MUTANTS) if not sys.argv[1:] or it[0].split("/")[-1] in sys.argv[1:] or str(n) in sys.argv[1:]]
 good = True
 try:
     for n in which: copy(n)

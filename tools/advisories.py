@@ -72,7 +72,7 @@ def main():
             mark.unlink(missing_ok=True)
             (into / "failed.txt").unlink(missing_ok=True)
         else:
-            mark.write_text(text + "\nTo update, build and test: ~/Code/rattle-tls/tools/update.sh. Then deploy whatever links it.\n")
+            mark.write_text(text + "\nTo update, build and test: tools/update.sh in this repository. Then rebuild and deploy each program that links it.\n")
         if code != 2: stamp.touch()
     return code
 

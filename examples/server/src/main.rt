@@ -107,24 +107,6 @@ impl Drop for Place {
     }
 }
 
-/// The same for HTTP/2, whose own trait has no flush yet. It reads whenever it waits, and that sends what is left.
-#[derive(Drop)]
-struct Secure(Stream);
-
-impl rattle_h2::Transport for Secure {
-    #[partial]
-    #[unconfined]
-    fn poll_read(&mut self, context: &mut Context<'_>, buffer: &mut [u8]) -> Poll<io::Result<usize>> {
-        self.0.poll_read(context, buffer)
-    }
-
-    #[partial]
-    #[unconfined]
-    fn poll_write(&mut self, context: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
-        self.0.poll_write(context, bytes)
-    }
-}
-
 fn field(name: &[u8], value: &[u8]) -> Field {
     Field { name: name.to_vec(), value: value.to_vec() }
 }
@@ -202,7 +184,7 @@ async fn talk(handle: Handle, acceptor: Arc<Acceptor>, limits: Limits, _place: P
         return;
     }
     let peer = Arc::new(stream.peer().unwrap_or(&[]).to_vec());
-    let mut server = Server::new(Secure(stream));
+    let mut server = Server::new(stream);
     while let Some(next) = server.accept().await {
         match next {
             Ok((request, body, response)) => {

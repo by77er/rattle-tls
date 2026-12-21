@@ -15,7 +15,7 @@ rattle_binary(
     foreign_stack = 262144,
     rust_deps = [],
     deps = [
-        "//chacha:chacha20",
+        "//experiments/chacha:chacha20",
         "@rattle//library/std",
     ],
 )
