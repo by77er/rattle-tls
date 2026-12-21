@@ -1,0 +1,28 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "client",
+    foreign_stack = 1048576,
+    o3 = True,
+    # The libraries carry the proofs. This way a trial of the program takes seconds.
+    proved = False,
+    rust_deps = [],
+    deps = [
+        "//tls:rattle_tls",
+        "@rattle//library/std",
+        "@rattle_async//runtime:rattle_async",
+    ],
+)
+
+# What a verdict says of a program that has TLS in it.
+rattle_binary(
+    name = "client.proved",
+    axioms = ["rattle_tls"],
+    foreign_stack = 1048576,
+    rust_deps = [],
+    deps = [
+        "//tls:rattle_tls",
+        "@rattle//library/std",
+        "@rattle_async//runtime:rattle_async",
+    ],
+)

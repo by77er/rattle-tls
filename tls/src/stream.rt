@@ -197,7 +197,9 @@ impl<T: Transport + Drop> TlsStream<T> {
 
     #[partial]
     #[unconfined]
-    fn poll_shake(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Error>> {
+    fn poll_shake(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Error>>
+        ensures { result ≡ Ready (Ok tt) → self.new.phase ≡ Open }
+    {
         loop {
             let is_sent = match self.push(context) {
                 Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),

@@ -8,6 +8,19 @@ local_path_override(
     path = "../ext/rattle/rattle",
 )
 
+# Only for `examples/`: our HTTP/2 and the runtime. The library itself needs neither.
+bazel_dep(name = "rattle_async")
+local_path_override(
+    module_name = "rattle_async",
+    path = "../rattle-async",
+)
+
+bazel_dep(name = "rattle_h2")
+local_path_override(
+    module_name = "rattle_h2",
+    path = "../rattle-h2",
+)
+
 bazel_dep(name = "rules_rust", version = "0.74.0")
 bazel_dep(name = "rules_shell", version = "0.8.0")
 bazel_dep(name = "rules_cc", version = "0.2.18")
@@ -28,7 +41,7 @@ register_toolchains(
     dev_dependency = True,
 )
 
-# For `wrapped/`: rustls, with AWS-LC's cryptography.
+# rustls, with AWS-LC's cryptography.
 crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
 crate.spec(
     default_features = False,

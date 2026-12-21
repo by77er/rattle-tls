@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Talks to `examples/server` and `examples/client`: ./tests/run.py. Build those two first."""
+import concurrent.futures as futures, os, pathlib, socket, ssl, subprocess, sys, tempfile, threading, time
+root = pathlib.Path(__file__).resolve().parent.parent
+here = pathlib.Path(tempfile.mkdtemp(prefix="tls-test-"))
+subprocess.run([root / "tests/certificates.sh", here], check=True)
+server, client = (root / f"bazel-bin/examples/{it}/{it}" for it in ("server", "client"))
+OPEN, KNOWN, CUT, FLIP, LATE = 18501, 18502, 18503, 18504, 18505
+good = True
+
+def check(name, output, *wanted, refused=()):
+    global good
+    right = all(it in output for it in wanted) and not any(it in output for it in refused)
+    good &= right
+    print("ok " if right else "BAD", name, "" if right else f"| {output.strip()[-400:]}", flush=True)
+
+def start(port, *more):
+    log = open(here / f"{port}.log", "w+")
+    process = subprocess.Popen([server, str(port), here / "localhost.pem", here / "localhost.key", *more], stdout=log, stderr=log)
+    while "ready" not in (here / f"{port}.log").read_text():
+        assert process.poll() is None, (here / f"{port}.log").read_text()
+        time.sleep(0.02)
+    return process
+
+def run(*command, **more):
+    done = subprocess.run(list(map(str, command)), capture_output=True, timeout=30, **more)
+    return (done.stdout + done.stderr).decode(errors="replace")
+
+def curl(port, path="/", *more, **others):
+    return run("curl", "-sS", "--max-time", 20, "--cacert", here / "servers.pem", *more, f"https://localhost:{port}{path}", **others)
+
+def by(name): return ("--cert", here / f"{name}.pem", "--key", here / f"{name}.key")
+
+def ours(port, name="localhost", roots="servers", *more):
+    return run(client, f"127.0.0.1:{port}", name, here / f"{roots}.pem", *(here / it for it in more))
+
+def python_server(port, clean):
+    """Answers, and then either says that this was all or just closes the socket."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(here / "localhost.pem", here / "localhost.key")
+    listener = socket.create_server(("127.0.0.1", port))
+    def talk():
+        for is_clean in clean:
+            raw, _ = listener.accept()
+            tls = context.wrap_socket(raw, server_side=True)
+            tls.recv(4096)
+            tls.sendall(b"HTTP/1.1 200 OK\r\n\r\npart of an answer")
+            try:
+                if is_clean: tls.unwrap()
+            except OSError: pass  # The client may have gone already.
+            tls.close()
+    threading.Thread(target=talk, daemon=True).start()
+
+def flipping(port, to, places):
+    """Passes bytes on to `to`, with one bit of what the server says changed, once at each place."""
+    listener = socket.create_server(("127.0.0.1", port))
+    def pump(a, b, place):
+        seen = 0
+        try:
+            while data := a.recv(65536):
+                if place is not None and seen <= place < seen + len(data):
+                    data = bytearray(data); data[place - seen] ^= 1
+                seen += len(data)
+                b.sendall(data)
+        except OSError: pass
+        for it in (a, b):
+            try: it.shutdown(socket.SHUT_RDWR)
+            except OSError: pass
+    def talk():
+        for place in places:
+            a, _ = listener.accept()
+            b = socket.create_connection(("127.0.0.1", to))
+            for it in ((a, b, None), (b, a, place)): threading.Thread(target=pump, args=it, daemon=True).start()
+    threading.Thread(target=talk, daemon=True).start()
+
+servers = [start(OPEN), start(KNOWN, here / "clients.pem", here / "revoked.pem")]
+try:
+    check("curl, HTTP/2", curl(OPEN, "/", "-v"), "HTTP/2 over TLS", "TLSv1.3")
+    check("curl, HTTP/1.1", curl(OPEN, "/", "--http1.1"), "HTTP/1.1 over TLS")
+    size = run("curl", "-sS", "--cacert", here / "servers.pem", "-o", here / "large", "-w", "%{size_download}", f"https://localhost:{OPEN}/large")
+    check("curl, 16 MiB down", size, "16777216")
+    sent = os.urandom(3_000_000); (here / "sent").write_bytes(sent)
+    problem = curl(OPEN, "/echo", "--data-binary", f"@{here}/sent", "-o", str(here / "back"))
+    check("curl, 3 MB up and back", problem + str((here / "back").read_bytes() == sent), "True")
+    check("curl, TLS 1.2 is refused", curl(OPEN, "/", "--tls-max", "1.2"), "curl: (", refused=["Hello"])
+    check("Java, HTTP/2", run("java", root / "tests/Get.java", f"https://localhost:{OPEN}/", here / "servers.pem"), "HTTP_2 TLSv1.3", "HTTP/2 over TLS")
+    with futures.ThreadPoolExecutor(20) as pool:
+        many = list(pool.map(lambda _: curl(OPEN), range(100)))
+    check("100 connections, 20 at once", str(sum("HTTP/2 over TLS" in it for it in many)), "100")
+
+    check("known client", curl(KNOWN, "/", *by("alice")), "Your chain has 1")
+    for name in ("mallory", "stranger", "shop", "late"):
+        check(f"client that is refused: {name}", curl(KNOWN, "/", *by(name)), "curl: (", refused=["Hello"])
+    check("client with no certificate is refused", curl(KNOWN), "curl: (", refused=["Hello"])
+
+    check("our client", ours(OPEN), "ended well: Hello", "chain has 1")
+    check("our client with a certificate", ours(KNOWN, "localhost", "servers", "alice.pem", "alice.key"), "ended well: Hello", "Your chain has 1")
+    check("our client without one is refused", ours(KNOWN), "failed", refused=["ended well"])
+    check("our client, revoked", ours(KNOWN, "localhost", "servers", "mallory.pem", "mallory.key"), "failed", refused=["ended well"])
+    check("our client, another name", ours(OPEN, "elsewhere"), "failed", refused=["connected"])
+    check("our client, another authority", ours(OPEN, "localhost", "strangers"), "failed", refused=["connected"])
+    check("our client, a key that isn't the certificate's", ours(OPEN, "localhost", "servers", "alice.pem", "mallory.key"), "bad settings")
+    python_server(CUT, [True, False])
+    check("a clean end", ours(CUT), "ended well: part of an answer")
+    check("an end that was cut off", ours(CUT), "failed: Cut", refused=["ended well"])
+
+    # A changed length can make both sides wait for more bytes. That is fine if it costs no work, as a caller has a limit of time.
+    places = list(range(0, 1500, 5))
+    flipping(FLIP, OPEN, places)
+    def changed(_):
+        command = f"ulimit -t 1; exec {client} 127.0.0.1:{FLIP} localhost {here}/servers.pem"
+        it = subprocess.Popen(["bash", "-c", command], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        try: return it.communicate(timeout=4)[0].decode(errors="replace") or f"killed {it.wait()}"
+        except subprocess.TimeoutExpired:
+            ticks = sum(map(int, pathlib.Path(f"/proc/{it.pid}/stat").read_text().rsplit(")", 1)[1].split()[11:13]))
+            it.kill(); it.wait()
+            return "waits" if ticks < 20 else "spins"
+    with futures.ThreadPoolExecutor(12) as pool: answers = list(pool.map(changed, places))
+    waits = sum(it == "waits" for it in answers)
+    wrong = [it for it in answers if it != "waits" and "failed" not in it]
+    check(f"one changed bit at {len(places)} places, of which {waits} wait", f"{len(wrong)} wrong {wrong[:2]}", "0 wrong")
+
+    for size in (1, 5, 100, 70000):
+        with socket.create_connection(("127.0.0.1", OPEN)) as it:
+            it.settimeout(5)
+            try:
+                it.sendall(os.urandom(size)); it.shutdown(socket.SHUT_WR)
+                while it.recv(4096): pass
+            except OSError: pass
+    check("the server is still there after random bytes", curl(OPEN), "HTTP/2 over TLS")
+    if "--online" in sys.argv:
+        check("a public server, by the system's roots", run(client, "example.com:443", "example.com"), "connected")
+finally:
+    for it in servers: it.kill()
+print(f"logs in {here}")
+for port in (OPEN, KNOWN): print(port, sorted(set((here / f"{port}.log").read_text().splitlines()))[:14])
+sys.exit(not good)

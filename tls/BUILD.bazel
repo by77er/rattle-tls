@@ -5,6 +5,7 @@ rust_library(
     name = "engine",
     srcs = ["engine/engine.rs"],
     crate_name = "rattle_tls_engine",
+    visibility = ["//visibility:public"],
     edition = "2024",
     deps = [
         "@crates//:rustls",

@@ -1,0 +1,96 @@
+//! Asks for `/` by HTTP/1.1 over TLS, and prints the answer.
+//!
+//!     client ADDRESS NAME [ROOTS [CHAIN KEY]]
+//!
+//! Without `ROOTS`, or with an empty file, it trusts the system's.
+
+#![targets("x86_64-linux")]
+
+use rattle_async::Runtime;
+use rattle_tls::{Connector, Error, Transport};
+use std::future::poll_fn;
+use std::io::{Read, Write};
+use std::net::{Shutdown, TcpStream};
+use std::string::String;
+use std::task::{Context, Poll};
+use std::vec::Vec;
+use std::{env, format, fs, io, println};
+
+/// The runtime can't connect yet, so this blocks.
+#[derive(Drop)]
+struct Socket(TcpStream);
+
+impl Transport for Socket {
+    #[partial]
+    #[unconfined]
+    fn poll_read(&mut self, _: &mut Context<'_>, buffer: &mut [u8]) -> Poll<io::Result<usize>> {
+        Poll::Ready(self.0.read(buffer))
+    }
+
+    #[partial]
+    #[unconfined]
+    fn poll_write(&mut self, _: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        Poll::Ready(self.0.write(bytes))
+    }
+
+    #[partial]
+    #[unconfined]
+    fn poll_flush(&mut self, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    #[partial]
+    #[unconfined]
+    fn poll_close(&mut self, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(self.0.shutdown(Shutdown::Write))
+    }
+}
+
+#[partial]
+#[unconfined]
+async fn ask(connector: Connector, socket: TcpStream, name: String) -> Result<Vec<u8>, Error> {
+    let mut stream = connector.connect(&name, Socket(socket)).await?;
+    println!("connected, the server's chain has {}", stream.peer().len());
+    let text = format!("GET / HTTP/1.1\r\nhost: {name}\r\nconnection: close\r\n\r\n");
+    let mut rest = text.as_bytes();
+    while !rest.is_empty() {
+        let count = poll_fn(|context| stream.write(context, rest)).await?;
+        rest = rest.get(count..).unwrap_or(&[]);
+    }
+    let mut all = Vec::new();
+    let mut part = [0u8; 4096];
+    loop {
+        let count = poll_fn(|context| stream.read(context, &mut part)).await?;
+        if count == 0 {
+            return Ok(all);
+        }
+        all.extend_from_slice(part.get(..count).unwrap_or(&[]));
+    }
+}
+
+#[partial]
+#[unconfined]
+fn main() {
+    let all: Vec<String> = env::args().collect();
+    let (Some(address), Some(name)) = (all.get(1), all.get(2)) else {
+        println!("client ADDRESS NAME [ROOTS [CHAIN KEY]]");
+        return;
+    };
+    let read = |place: usize| match all.get(place) {
+        Some(path) => fs::read(path).unwrap(),
+        None => Vec::new(),
+    };
+    let connector = match Connector::new(&read(3), &read(4), &read(5), &[b"http/1.1"]) {
+        Ok(connector) => connector,
+        Err(error) => {
+            println!("bad settings: {error:?}");
+            return;
+        }
+    };
+    let socket = TcpStream::connect(address.as_str()).unwrap();
+    match Runtime::new(1).unwrap().run(ask(connector, socket, name.clone())) {
+        Ok(Ok(answer)) => println!("ended well: {}", String::from_utf8_lossy(&answer).lines().last().unwrap_or("")),
+        Ok(Err(error)) => println!("failed: {error:?}"),
+        Err(_) => println!("canceled"),
+    }
+}

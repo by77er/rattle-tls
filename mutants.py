@@ -21,8 +21,21 @@ add("src/lib.rt", "counter + number as u32", "counter")
 add("src/lib.rt", "add_words(s, first)", "s")
 add("src/wide.rt", "turned::<8, 24>", "turned::<9, 23>")
 add("src/wide.rt", "[0, 1, 2, 3, 4, 5, 6, 7]", "[0, 1, 2, 3, 4, 5, 6, 6]")
+def tls(old, new, path="src/stream.rt"): MUTANTS.append(("tls", "rattle_tls", path, old, new))
+tls("Poll::Ready(Ok(0)) => return Poll::Ready(Err(self.fail(Error::Cut))),", "Poll::Ready(Ok(0)) => { self.phase = Phase::Ended; return Poll::Ready(Ok(())) }")
+tls("if status != OPEN {\n                return Poll::Ready(Err(self.fail_by_session()));", "if status != OPEN {\n                return Poll::Ready(Ok(0));")
+tls("                self.phase = Phase::Ended;\n", "")
+tls("if count > buffer.len() {", "if false {")
+tls("if count > self.output.len() {", "if false {")
+tls("if count == 0 || count > self.filled - self.used {", "if count == 0 {")
+tls("if count == 0 || count > bytes.len() {", "if count == 0 {")
+tls("if self.phase == Phase::Failed || self.closed {", "if self.closed {")
+tls("                self.phase = Phase::Open;\n                self.meet();", "                self.meet();\n                self.phase = Phase::Open;")
+tls("        self.phase = Phase::Failed;\n        error\n", "        error\n")
+tls("length > 0 && length < 256", "length > 0 && length < 257", "src/settings.rt")
+tls("                if !is_sent {\n                    return Poll::Pending;\n                }\n                self.phase = Phase::Open;\n                self.meet();\n", "")
 # Unchanged copies must pass, or a refusal would say nothing.
-for name, crate in [("field", "field25519"), ("p384", "p384"), ("chacha", "chacha20")]:
+for name, crate in [("field", "field25519"), ("p384", "p384"), ("chacha", "chacha20"), ("tls", "rattle_tls")]:
     MUTANTS.append((name, crate, "src/lib.rt", None, None))
 
 def copy(n):
@@ -30,6 +43,8 @@ def copy(n):
     to = root / f"broken_{n}"
     shutil.rmtree(to, ignore_errors=True)
     shutil.copytree(root / name, to)
+    build = to / "BUILD.bazel"
+    build.write_text(build.read_text().replace('":engine"', '"//tls:engine"'))
     if old is not None:
         text = (to / path).read_text()
         assert text.count(old) >= 1, (path, old)
@@ -51,12 +66,12 @@ try:
     built = subprocess.run(["nice", "-n", "15", "bazel", "build", "--jobs=6", "--noshow_progress",
                             "--ui_event_filters=-info", *[f"//broken_{n}:{MUTANTS[n][1]}.dev" for n in which]])
     assert built.returncode == 0
-    with futures.ThreadPoolExecutor(4) as pool:
+    with futures.ThreadPoolExecutor(int(os.environ.get("JOBS", 4))) as pool:
         for n, passed, error in pool.map(trial, which):
             name, _, _, old, new = MUTANTS[n]
             right = passed == (old is None)
             good &= right
-            print("ok " if right else "BAD", name, "unchanged" if old is None else f"{old} -> {new}", "|",
+            print("ok " if right else "BAD", name, "unchanged" if old is None else f"{old.strip()[:70]!r} -> {new.strip()[:50]!r}", "|",
                   "passes" if passed else f"refused: {error[:110]}", flush=True)
 finally:
     for n in which: shutil.rmtree(root / f"broken_{n}", ignore_errors=True)

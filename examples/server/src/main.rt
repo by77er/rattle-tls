@@ -1,0 +1,184 @@
+//! An HTTPS server on 127.0.0.1: HTTP/2 by `rattle-h2`, or a little HTTP/1.1.
+//!
+//!     server PORT CHAIN KEY [CLIENT_ROOTS [REVOKED]]
+//!
+//! With `CLIENT_ROOTS`, each client needs a certificate. Each answer tells how many certificates the client's chain has.
+
+#![targets("x86_64-linux")]
+
+use rattle_async::net::TcpStream;
+use rattle_async::{Handle, Runtime};
+use rattle_h2::{Body, Field, Request, Reset, Response, Server};
+use rattle_tls::{Acceptor, Clients, TlsStream, Transport};
+use std::future::poll_fn;
+use std::net::{Ipv4Addr, Shutdown, SocketAddr};
+use std::string::String;
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+use std::vec::Vec;
+use std::{env, format, fs, io, println};
+
+#[derive(Drop)]
+struct Socket(TcpStream);
+
+impl Transport for Socket {
+    #[partial]
+    #[unconfined]
+    fn poll_read(&mut self, context: &mut Context<'_>, buffer: &mut [u8]) -> Poll<io::Result<usize>> {
+        self.0.poll_read(context, buffer)
+    }
+
+    #[partial]
+    #[unconfined]
+    fn poll_write(&mut self, context: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        self.0.poll_write(context, bytes)
+    }
+
+    #[partial]
+    #[unconfined]
+    fn poll_flush(&mut self, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    #[partial]
+    #[unconfined]
+    fn poll_close(&mut self, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(self.0.shutdown(Shutdown::Write))
+    }
+}
+
+/// The same for HTTP/2, whose own trait has no flush yet. It reads whenever it waits, and that sends what is left.
+#[derive(Drop)]
+struct Secure(TlsStream<Socket>);
+
+impl rattle_h2::Transport for Secure {
+    #[partial]
+    #[unconfined]
+    fn poll_read(&mut self, context: &mut Context<'_>, buffer: &mut [u8]) -> Poll<io::Result<usize>> {
+        self.0.poll_read(context, buffer)
+    }
+
+    #[partial]
+    #[unconfined]
+    fn poll_write(&mut self, context: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        self.0.poll_write(context, bytes)
+    }
+}
+
+fn field(name: &[u8], value: &[u8]) -> Field {
+    Field { name: name.to_vec(), value: value.to_vec() }
+}
+
+#[partial]
+#[unconfined]
+async fn answer(peer: Arc<Vec<Vec<u8>>>, request: Request, mut body: Body, response: Response) -> Result<(), Reset> {
+    let ok = [field(b":status", b"200"), field(b"content-type", b"text/plain")];
+    match request.get(b":path") {
+        Some(b"/") => {
+            let text = format!("Hello from Rattle, by HTTP/2 over TLS. Your chain has {}.\n", peer.len());
+            response.send(&ok)?.end(text.as_bytes()).await
+        }
+        Some(b"/echo") => {
+            let mut out = response.send(&ok)?;
+            while let Some(part) = body.next().await? {
+                out.send(&part).await?;
+            }
+            out.end(b"").await
+        }
+        Some(b"/large") => {
+            let mut out = response.send(&ok)?;
+            let part = [b'x'; 16384];
+            for _ in 0..1024 {
+                out.send(&part).await?;
+            }
+            out.end(b"").await
+        }
+        _ => response.send_empty(&[field(b":status", b"404")]),
+    }
+}
+
+/// One answer for whatever was asked.
+#[partial]
+#[unconfined]
+async fn answer_old(mut stream: TlsStream<Socket>) -> Result<(), rattle_tls::Error> {
+    let mut asked = [0u8; 4096];
+    let count = poll_fn(|context| stream.read(context, &mut asked)).await?;
+    if count == 0 {
+        return Ok(());
+    }
+    let text = format!("Hello from Rattle, by HTTP/1.1 over TLS. Your chain has {}.\n", stream.peer().len());
+    let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", text.len());
+    for part in [head, text] {
+        let mut rest = part.as_bytes();
+        while !rest.is_empty() {
+            let count = poll_fn(|context| stream.write(context, rest)).await?;
+            rest = &rest[count..];
+        }
+    }
+    poll_fn(|context| stream.close(context)).await
+}
+
+#[partial]
+#[unconfined]
+async fn talk(handle: Handle, acceptor: Arc<Acceptor>, stream: TcpStream) {
+    let stream = match acceptor.accept(Socket(stream)).await {
+        Ok(stream) => stream,
+        Err(error) => {
+            println!("no handshake: {error:?}");
+            return;
+        }
+    };
+    if stream.protocol() != b"h2" {
+        if let Err(error) = answer_old(stream).await {
+            println!("HTTP/1.1 ended: {error:?}");
+        }
+        return;
+    }
+    let peer = Arc::new(stream.peer().to_vec());
+    let mut server = Server::new(Secure(stream));
+    while let Some(next) = server.accept().await {
+        match next {
+            Ok((request, body, response)) => {
+                let _task = handle.spawn(answer(peer.clone(), request, body, response));
+            }
+            Err(error) => println!("HTTP/2 ended: {error:?}"),
+        }
+    }
+}
+
+#[partial]
+#[unconfined]
+async fn serve(handle: Handle, port: u16, acceptor: Arc<Acceptor>) -> io::Result<()> {
+    let mut listener = handle.listen(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
+    println!("ready");
+    loop {
+        let (stream, _address) = listener.accept().await?;
+        let _task = handle.spawn(talk(handle.clone(), acceptor.clone(), stream));
+    }
+}
+
+#[partial]
+#[unconfined]
+fn main() {
+    let all: Vec<String> = env::args().collect();
+    let port = all[1].parse::<u16>().unwrap();
+    let read = |place: usize| match all.get(place) {
+        Some(path) => fs::read(path).unwrap(),
+        None => Vec::new(),
+    };
+    let (chain, key, roots, revoked) = (read(2), read(3), read(4), read(5));
+    let clients = if roots.is_empty() { Clients::Unknown } else { Clients::Known { roots: &roots, revoked: &revoked } };
+    let acceptor = match Acceptor::new(&chain, &key, clients, &[b"h2", b"http/1.1"]) {
+        Ok(acceptor) => Arc::new(acceptor),
+        Err(error) => {
+            println!("bad settings: {error:?}");
+            return;
+        }
+    };
+    let runtime = Runtime::new(4).unwrap();
+    let handle = runtime.handle().clone();
+    if let Ok(Err(error)) = runtime.run(serve(handle, port, acceptor)) {
+        println!("{error}");
+    }
+}
