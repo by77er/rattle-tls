@@ -9,7 +9,7 @@ the TLS and AWS-LC the cryptography. This library is the thin part around them: 
 
 - **`Acceptor` and `Connector`** hold the settings: certificates and keys as PEM text, the roots to trust, and the names
   for ALPN. A server can also ask for client certificates (`Clients::Known` or `Clients::Asked`), with revocation lists.
-- **`TlsStream<T>`** is a `Transport` over another `Transport`. `protocol()` tells what ALPN chose, and `peer()` gives the
+- **`TlsStream<T>`** is a `Transport` (from `rattle-transport`, as in our HTTP/2) over another `Transport`. `protocol()` tells what ALPN chose, and `peer()` gives the
   other side's own certificate.
 - **Limits of time are the caller's**, since the library knows no runtime. `examples/server` has all three:
   - the runtime's own timeout around `accept` or `connect`, for the whole handshake
@@ -23,7 +23,7 @@ the TLS and AWS-LC the cryptography. This library is the thin part around them: 
 
 - No count from rustls or the socket is used before it is checked, so no index goes wrong and nothing here panics on it.
 - A read gives 0 only if the state is `Ended`. The end of the socket's bytes alone never leads there.
-- After a failure, a read or write gives nothing but an error.
+- After a failed read, a read or write gives nothing but an error.
 - Each poll ends, whatever the peer sends, if the transport's own polls and the library's calls do.
 - A stream comes out of the handshake only as `Open`. Until then, its protocol and peer are empty.
 

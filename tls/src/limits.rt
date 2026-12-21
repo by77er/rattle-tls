@@ -1,6 +1,6 @@
 //! Limits of time for what carries the bytes. They know no runtime: the caller brings the clock.
 
-use crate::transport::Transport;
+use rattle_transport::Transport;
 use std::io;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -33,6 +33,9 @@ pub struct Limited<T: Transport + Drop, A: Alarm + Drop> {
     is_stuck_set: bool,
     /// Bytes have moved since `idle` was set.
     has_moved: bool,
+    /// Reading, or writing, has failed here, and so does every later try.
+    read_is_over: bool,
+    write_is_over: bool,
 }
 
 #[total]
@@ -43,7 +46,17 @@ fn late() -> io::Error {
 impl<T: Transport + Drop, A: Alarm + Drop> Limited<T, A> {
     /// The two alarms are alike, one for reads and one for writes.
     pub fn new(below: T, limit: Duration, idle: A, stuck: A) -> Limited<T, A> {
-        Limited { below, limit, idle, stuck, is_idle_set: false, is_stuck_set: false, has_moved: false }
+        Limited {
+            below,
+            limit,
+            idle,
+            stuck,
+            is_idle_set: false,
+            is_stuck_set: false,
+            has_moved: false,
+            read_is_over: false,
+            write_is_over: false,
+        }
     }
 
     /// Whether a read that waits has waited too long.
@@ -89,10 +102,14 @@ impl<T: Transport + Drop, A: Alarm + Drop> Transport for Limited<T, A> {
     #[total]
     #[unconfined]
     fn poll_read(&mut self, context: &mut Context<'_>, buffer: &mut [u8]) -> Poll<io::Result<usize>> {
+        if self.read_is_over {
+            return Poll::Ready(Err(late()));
+        }
         let result = self.below.poll_read(context, buffer);
         if result.is_ready() {
             self.has_moved = true;
         } else if self.is_idle(context) {
+            self.read_is_over = true;
             return Poll::Ready(Err(late()));
         }
         result
@@ -101,10 +118,14 @@ impl<T: Transport + Drop, A: Alarm + Drop> Transport for Limited<T, A> {
     #[total]
     #[unconfined]
     fn poll_write(&mut self, context: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        if self.write_is_over {
+            return Poll::Ready(Err(late()));
+        }
         let result = self.below.poll_write(context, bytes);
         if result.is_ready() {
             self.went();
         } else if self.is_stuck(context) {
+            self.write_is_over = true;
             return Poll::Ready(Err(late()));
         }
         result
@@ -113,10 +134,14 @@ impl<T: Transport + Drop, A: Alarm + Drop> Transport for Limited<T, A> {
     #[total]
     #[unconfined]
     fn poll_flush(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.write_is_over {
+            return Poll::Ready(Err(late()));
+        }
         let result = self.below.poll_flush(context);
         if result.is_ready() {
             self.is_stuck_set = false;
         } else if self.is_stuck(context) {
+            self.write_is_over = true;
             return Poll::Ready(Err(late()));
         }
         result
@@ -125,10 +150,14 @@ impl<T: Transport + Drop, A: Alarm + Drop> Transport for Limited<T, A> {
     #[total]
     #[unconfined]
     fn poll_close(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.write_is_over {
+            return Poll::Ready(Err(late()));
+        }
         let result = self.below.poll_close(context);
         if result.is_ready() {
             self.is_stuck_set = false;
         } else if self.is_stuck(context) {
+            self.write_is_over = true;
             return Poll::Ready(Err(late()));
         }
         result

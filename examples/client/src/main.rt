@@ -54,8 +54,11 @@ async fn ask(connector: Connector, socket: TcpStream, name: String) -> Result<Ve
     let text = format!("GET / HTTP/1.1\r\nhost: {name}\r\nconnection: close\r\n\r\n");
     let mut rest = text.as_bytes();
     while !rest.is_empty() {
-        let count = poll_fn(|context| stream.write(context, rest)).await?;
-        rest = rest.get(count..).unwrap_or(&[]);
+        match poll_fn(|context| stream.write(context, rest)).await {
+            Ok(count) => rest = rest.get(count..).unwrap_or(&[]),
+            // The server may have said why before it left, so read on.
+            Err(_) => break,
+        }
     }
     let mut all = Vec::new();
     let mut part = [0u8; 4096];

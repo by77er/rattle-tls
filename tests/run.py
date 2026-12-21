@@ -119,6 +119,8 @@ try:
     check("our client", ours(OPEN), "ended well: Hello", "certificate has")
     check("our client with a certificate", ours(KNOWN, "localhost", "servers", "alice.pem", "alice.key"), "ended well: Hello", "Your certificate has" + size.rstrip())
     check("our client without one is refused", ours(KNOWN), "failed", refused=["ended well"])
+    reasons = [ours(KNOWN) for _ in range(40)]
+    check("and it always learns why", str(sum("CertificateRequired" in it for it in reasons)), "40")
     check("our client, revoked", ours(KNOWN, "localhost", "servers", "mallory.pem", "mallory.key"), "failed", refused=["ended well"])
     check("our client, another name", ours(OPEN, "elsewhere"), "failed", refused=["connected"])
     check("our client, another authority", ours(OPEN, "localhost", "strangers"), "failed", refused=["connected"])

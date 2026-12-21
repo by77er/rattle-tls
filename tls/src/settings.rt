@@ -2,7 +2,7 @@
 
 use crate::engine::{self, Config};
 use crate::stream::{Error, TlsStream};
-use crate::transport::Transport;
+use rattle_transport::Transport;
 use std::string::String;
 use std::vec::Vec;
 

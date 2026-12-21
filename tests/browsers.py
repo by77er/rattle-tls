@@ -35,7 +35,9 @@ def certutil(database, *more):
 
 def home(name):
     it = here / name; it.mkdir()
-    return it, {"HOME": str(it), "PATH": os.environ["PATH"], "TMPDIR": str(it), "LANG": "C.UTF-8", "XDG_RUNTIME_DIR": str(it)}
+    # Chrome's sockets need a short path.
+    short = tempfile.mkdtemp(prefix="tls-", dir="/tmp")
+    return it, {"HOME": str(it), "PATH": os.environ["PATH"], "TMPDIR": short, "LANG": "C.UTF-8", "XDG_RUNTIME_DIR": str(it)}
 
 TRUST = ("-A", "-n", "test servers", "-t", "C,,", "-i", str(here / "servers.pem"))
 PAGE = "document.body.innerText + ' ' + performance.getEntriesByType('navigation')[0].nextHopProtocol"
@@ -143,17 +145,23 @@ try:
     check("Chrome", chrome.get(f"https://localhost:{OPEN}/"), "HTTP/2 over TLS", " h2", "TLS 1.3", "X25519MLKEM768")
     check("Chrome, a second page", chrome.get(f"https://localhost:{OPEN}/"), "HTTP/2 over TLS")
     check("Chrome, a server that needs a certificate", chrome.get(f"https://localhost:{KNOWN}/"), "ERR_", refused=["Hello"])
+    chrome.end(); running.remove(chrome)
     running.append(other := Chrome("chrome-stranger", False))
     check("Chrome that doesn't trust the authority", other.get(f"https://localhost:{OPEN}/"), "ERR_CERT_AUTHORITY_INVALID")
+    other.end(); running.remove(other)
     running.append(firefox := Firefox("firefox", True))
     check("Firefox", firefox.get(f"https://localhost:{OPEN}/"), "HTTP/2 over TLS", " h2", "4", "mlkem768x25519")
     check("Firefox, a server that needs a certificate", firefox.get(f"https://localhost:{KNOWN}/"), "rror", refused=["Hello"])
+    firefox.end(); running.remove(firefox)
     running.append(alice := Firefox("firefox-alice", True, "alice"))
     check("Firefox with a client certificate", alice.get(f"https://localhost:{KNOWN}/"), "Your certificate has", refused=["has 0 bytes"])
+    alice.end(); running.remove(alice)
     running.append(mallory := Firefox("firefox-mallory", True, "mallory"))
     check("Firefox with one that was taken back", mallory.get(f"https://localhost:{KNOWN}/"), "rror", refused=["Hello"])
+    mallory.end(); running.remove(mallory)
     running.append(other := Firefox("firefox-stranger", False))
     check("Firefox that doesn't trust the authority", other.get(f"https://localhost:{OPEN}/"), "rror", refused=["Hello"])
+    other.end(); running.remove(other)
     check("Java 27", java(), "HTTP_2 TLSv1.3", "HTTP/2 over TLS")
     check("Java 27, with quantum-safe key exchange only", java("-Djdk.tls.namedGroups=X25519MLKEM768"), "HTTP_2 TLSv1.3", "HTTP/2 over TLS")
 finally:

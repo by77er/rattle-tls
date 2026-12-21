@@ -18,5 +18,8 @@ rattle_library(
     name = "rattle_tls",
     rust_deps = [":engine"],
     visibility = ["//visibility:public"],
-    deps = ["@rattle//library/std"],
+    deps = [
+        "@rattle//library/std",
+        "@rattle_transport//transport:rattle_transport",
+    ],
 )

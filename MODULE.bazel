@@ -1,4 +1,4 @@
-"""rattle-tls: experiments for a TLS library, written and proved in Rattle."""
+"""rattle-tls: TLS for programs in Rattle, by rustls."""
 
 module(name = "rattle_tls")
 
@@ -6,6 +6,13 @@ bazel_dep(name = "rattle")
 local_path_override(
     module_name = "rattle",
     path = "../ext/rattle/rattle",
+)
+
+# `Transport`, which HTTP/2 shares with this library.
+bazel_dep(name = "rattle_transport")
+local_path_override(
+    module_name = "rattle_transport",
+    path = "../rattle-transport",
 )
 
 # Only for `examples/`: our HTTP/2 and the runtime. The library itself needs neither.
