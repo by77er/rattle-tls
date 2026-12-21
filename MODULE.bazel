@@ -14,7 +14,7 @@ bazel_dep(name = "rattle_transport")
 git_override(
     module_name = "rattle_transport",
     remote = "https://github.com/by77er/rattle-transport.git",
-    commit = "3883e172dc2c6a33a17b900976a2596262306b0f",
+    commit = "defe5589d9ad3d44cb751a6d877e367ecaa6b927",
 )
 
 # Only for `examples/`: our HTTP/2 and the runtime. The library itself needs neither, nor do its users.
@@ -22,14 +22,14 @@ bazel_dep(name = "rattle_async", dev_dependency = True)
 git_override(
     module_name = "rattle_async",
     remote = "https://github.com/by77er/rattle-async.git",
-    commit = "a91e79102e41bffc6fee86b86f174dd1dff606d7",
+    commit = "54d335cb3a2d9f800b63e2118ae0c87ec5676227",
 )
 
 bazel_dep(name = "rattle_h2", dev_dependency = True)
 git_override(
     module_name = "rattle_h2",
     remote = "https://github.com/by77er/rattle-h2.git",
-    commit = "7e200c24269ba7f7b774a684cc749d674d0619e4",
+    commit = "2c1f64fc6108349fc29c178169a1a95db1b8d553",
 )
 
 bazel_dep(name = "rules_rust", version = "0.74.0")
