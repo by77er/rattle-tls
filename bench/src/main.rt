@@ -23,6 +23,14 @@ fn main() {
     println!("chacha20 block alone: {} MB/s ({})", 1_000_000 * 64 * 1000 / took, sum);
 
     let start = Instant::now();
+    let mut sum = 0u32;
+    for i in 0..1_000_000u32 {
+        sum ^= chacha20::wide::block8(&black_box([1; 8]), i, &[i, 0, 0])[3].to_array()[5];
+    }
+    let took = start.elapsed().as_nanos() as u64;
+    println!("chacha20 eight blocks at once: {} MB/s ({})", 1_000_000 * 512 * 1000 / took, sum);
+
+    let start = Instant::now();
     let mut a = black_box([3u64, 5, 7, 11, 13]);
     for _ in 0..10_000_000u32 {
         a = field25519::mul(&a, &a);
