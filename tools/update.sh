@@ -20,7 +20,7 @@ if not wanted:
 print(f"rustls {old} -> {wanted}")
 pathlib.Path("MODULE.bazel").write_text(text.replace(f'"={old}"', f'"={wanted}"'))
 PY
-run() { if [ -x ~/.local/bin/heavy ]; then heavy mid 8 "$@"; else "$@"; fi; }
+run() { "$@"; }  # On a shared machine, start the whole script under your job limiter.
 # `full` lets Cargo choose the newest version of every crate that the specs allow.
 CARGO_BAZEL_REPIN=full run bazel build --jobs=6 //tls:engine
 run bazel build --jobs=6 //examples/server //examples/client //examples/client:client.proved //tls:rattle_tls
