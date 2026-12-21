@@ -1,0 +1,22 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+rust_library(
+    name = "tls",
+    srcs = ["tls.rs"],
+    edition = "2024",
+    visibility = ["//visibility:public"],
+    deps = ["@crates//:rustls"],
+)
+
+[
+    rattle_binary(
+        name = name,
+        axioms = ["wrapped"] if proved else [],
+        foreign_stack = 1048576,
+        proved = proved,
+        rust_deps = [":tls"],
+        deps = ["@rattle//library/std"],
+    )
+    for name, proved in [("wrapped", True), ("wrapped.run", False)]
+]

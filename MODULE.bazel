@@ -27,3 +27,14 @@ register_toolchains(
     "@rust_toolchains//:all",
     dev_dependency = True,
 )
+
+# For `wrapped/`: rustls, with AWS-LC's cryptography.
+crate = use_extension("@rules_rust//crate_universe:extensions.bzl", "crate")
+crate.spec(
+    default_features = False,
+    features = ["aws_lc_rs", "prefer-post-quantum", "std"],
+    package = "rustls",
+    version = "=0.23.49",
+)
+crate.from_specs(name = "crates")
+use_repo(crate, "crates")
