@@ -1,0 +1,20 @@
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use ℕ, Some, ◌≡◌
+from native.List use get_elem?, get_or, length
+from std.List use List, [], ◌∷◌
+from std.Path use refl
+
+pub read : (all : List ℕ) (i v : ℕ) → get_elem? all i ≡ Some v → get_or all i 0 ≡ v
+read [] i v is = grind
+read (_ ∷ _) zero v is = grind
+read (_ ∷ rest) (suc i) v is = read rest i v is
+
+pub six : (s : List ℕ) → length s ≡ 6
+    → s ≡ [ get_or s 0 0, get_or s 1 0, get_or s 2 0, get_or s 3 0, get_or s 4 0, get_or s 5 0 ]
+six (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ []) _ = refl
+six s same = grind
+
+pub seven : (s : List ℕ) → length s ≡ 7
+    → s ≡ [ get_or s 0 0, get_or s 1 0, get_or s 2 0, get_or s 3 0, get_or s 4 0, get_or s 5 0, get_or s 6 0 ]
+seven (a ∷ b ∷ c ∷ d ∷ e ∷ f ∷ g ∷ []) _ = refl
+seven s same = grind

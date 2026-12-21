@@ -1,0 +1,88 @@
+//! Multiplication modulo P-384's prime (FIPS 186-5), in Montgomery's form, on six limbs of 64 bits.
+
+#![targets("x86_64-linux")]
+#![total]
+#![never_panics]
+
+ghost { from Rattle.p384.specs.Field use IsProduct, IsRow, prime, value };
+ghost { from native.Bool use ltb };
+ghost { from std.Bool use cond };
+
+/// The prime 2^384 - 2^128 - 2^96 + 2^32 - 1, with its lowest limb first.
+const P0: u64 = 0x0000_0000_ffff_ffff;
+const P1: u64 = 0xffff_ffff_0000_0000;
+const P2: u64 = 0xffff_ffff_ffff_fffe;
+const P3: u64 = 0xffff_ffff_ffff_ffff;
+
+/// `x` if the flag is set, and else `y`, with no branch in the source.
+#[inline]
+pub fn choose(flag: bool, x: u64, y: u64) -> u64
+    ensures { result ≡ cond flag x y }
+{
+    let mask = 0u64.wrapping_sub(flag as u64);
+    y ^ (mask & (x ^ y))
+}
+
+/// Adds `x * b` and a multiple of the prime, so that the lowest limb is 0 and can go.
+#[inline]
+fn row(t: [u64; 7], x: u64, b: &[u64; 6]) -> [u64; 7]
+    requires { (value t < 2 * prime) × (value b.now < prime) }
+    ensures { (value result < 2 * prime) × IsRow x (value b.now) (value t) (value result) }
+{
+    let [b0, b1, b2, b3, b4, b5] = *b;
+    let [t0, t1, t2, t3, t4, t5, t6] = t;
+    let (t0, c) = x.carrying_mul_add(b0, t0, 0);
+    let (t1, c) = x.carrying_mul_add(b1, t1, c);
+    let (t2, c) = x.carrying_mul_add(b2, t2, c);
+    let (t3, c) = x.carrying_mul_add(b3, t3, c);
+    let (t4, c) = x.carrying_mul_add(b4, t4, c);
+    let (t5, c) = x.carrying_mul_add(b5, t5, c);
+    let (t6, over) = t6.carrying_add(c, false);
+    let m = t0.wrapping_mul(0x1_0000_0001);
+    let (_, c) = m.carrying_mul_add(P0, t0, 0);
+    let (t1, c) = m.carrying_mul_add(P1, t1, c);
+    let (t2, c) = m.carrying_mul_add(P2, t2, c);
+    let (t3, c) = m.carrying_mul_add(P3, t3, c);
+    let (t4, c) = m.carrying_mul_add(P3, t4, c);
+    let (t5, c) = m.carrying_mul_add(P3, t5, c);
+    let (t6, more) = t6.carrying_add(c, false);
+    [t1, t2, t3, t4, t5, t6, over as u64 + more as u64]
+}
+
+/// Takes the prime away once, if it fits.
+#[inline]
+fn reduce(t: [u64; 7]) -> [u64; 6]
+    requires { value t < 2 * prime }
+    ensures { value result ≡ cond (ltb (value t) prime) (value t) (value t - prime) }
+{
+    let [t0, t1, t2, t3, t4, t5, t6] = t;
+    let (s0, less) = t0.borrowing_sub(P0, false);
+    let (s1, less) = t1.borrowing_sub(P1, less);
+    let (s2, less) = t2.borrowing_sub(P2, less);
+    let (s3, less) = t3.borrowing_sub(P3, less);
+    let (s4, less) = t4.borrowing_sub(P3, less);
+    let (s5, less) = t5.borrowing_sub(P3, less);
+    let (_, less) = t6.borrowing_sub(0, less);
+    [
+        choose(less, t0, s0),
+        choose(less, t1, s1),
+        choose(less, t2, s2),
+        choose(less, t3, s3),
+        choose(less, t4, s4),
+        choose(less, t5, s5),
+    ]
+}
+
+/// `a * b / 2^384`, modulo the prime.
+pub fn mul(a: &[u64; 6], b: &[u64; 6]) -> [u64; 6]
+    requires { value b.now < prime }
+    ensures { (value result < prime) × IsProduct (value a.now) (value b.now) (value result) }
+{
+    let t = row([0, 0, 0, 0, 0, 0, 0], a[0], b);
+    let t = row(t, a[1], b);
+    let t = row(t, a[2], b);
+    let t = row(t, a[3], b);
+    let t = row(t, a[4], b);
+    let t = row(t, a[5], b);
+    reduce(t)
+}

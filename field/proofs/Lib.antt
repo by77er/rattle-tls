@@ -1,0 +1,4 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+pub mod Products
+pub from Rattle.core.specs.Lemmas.Auto use with_elements as default_tactic

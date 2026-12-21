@@ -1,0 +1,51 @@
+//! A primitive from OpenSSL, and what a verdict says about a program that uses it.
+
+#![targets("x86_64-linux")]
+#![total]
+#![never_panics]
+
+ghost { from Rattle.foreign.specs.Aead use Crypts, tag_of };
+ghost { from native.List use length, replicate };
+
+mod ffi {
+    ghost { from Rattle.foreign.specs.Aead use Crypts, tag_of };
+    ghost { from native.List use length, replicate };
+
+    unsafe extern "C" {
+        #[total]
+        #[link_name = "tls_seal"]
+        pub safe fn seal(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &mut [u8; 16])
+            requires { (length aad.now < 65536) × (length data.old < 65536) }
+            ensures { Crypts key.now nonce.now data.old data.new }
+            ensures tag { tag.new ≡ tag_of key.now nonce.now aad.now data.new };
+
+        #[total]
+        #[link_name = "tls_open"]
+        pub safe fn open(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8], tag: &[u8; 16]) -> bool
+            requires { (length aad.now < 65536) × (length data.old < 65536) }
+            ensures {
+                elim result [
+                    | true ↦ (tag.now ≡ tag_of key.now nonce.now aad.now data.old) × Crypts key.now nonce.now data.old data.new
+                    | false ↦ ((tag.now ≡ tag_of key.now nonce.now aad.now data.old) → ⊥)
+                        × (data.new ≡ replicate (length data.old) 0)
+                ]
+            };
+    }
+}
+
+/// What was sealed opens, and is what it was. This is proved, from the axioms on `ffi`.
+fn round_trip(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], data: &mut [u8]) -> bool
+    requires { (length aad.now < 65536) × (length data.old < 65536) }
+    ensures { (result ≡ true) × (data.new ≡ data.old) }
+{
+    let mut tag = [0; 16];
+    ffi::seal(key, nonce, aad, data, &mut tag);
+    ffi::open(key, nonce, aad, data, &tag)
+}
+
+fn main() -> u8
+    ensures { result ≡ 42 }
+{
+    let mut data = [1, 2, 3, 4, 5];
+    if round_trip(&[7; 32], &[9; 12], &[1, 2], &mut data) && data[2] == 3 { 42 } else { 1 }
+}

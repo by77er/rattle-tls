@@ -1,0 +1,32 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Trips {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.chacha20.specs.ChaCha use Encrypts, at, stream
+from Rattle.foreign.crate.needs {𝓁} use round_trip-returns-goal
+from Rattle.foreign.specs.Aead use Crypts, words
+from RattleGenerated.Prelude use ℕ, ◌≡◌, ◌<◌
+from native.Bits use bit_xor_cancel_right
+from native.List use ext_get_or, length
+from std.Bool use Bool, false, true
+from std.List use List
+from std.Path use refl
+
+-- Encrypting twice gives back what was there.
+twice : (key : List ℕ) (counter : ℕ) (nonce a b c : List ℕ)
+    → Encrypts key counter nonce a b → Encrypts key counter nonce b c → c ≡ a
+twice key counter nonce a b c (long, first) (same, second) =
+    ext_get_or 0 c a grind λ i below.
+      grind (first i grind, second i grind, bit_xor_cancel_right (at a i) (stream key counter nonce i))
+
+pub round_trip-returns : round_trip-returns-goal
+round_trip-returns known =
+    rw known.end-data (outcome known.open.result known.seal.ensures.tag known.seal.ensures.value known.open.ensures.value)
+  where
+    outcome : (good : Bool) {right : Type 0} {plain cipher opened zeros : List ℕ} → right
+        → Crypts known.args.key.now known.args.nonce.now plain cipher
+        → elim good [
+            | true ↦ right × Crypts known.args.key.now known.args.nonce.now cipher opened
+            | false ↦ (right → ⊥) × (opened ≡ zeros)
+          ]
+        → (good ≡ true) × (opened ≡ plain)
+    outcome true tag sealed (_, plain) = (refl, twice _ _ _ _ _ _ sealed plain)
+    outcome false tag sealed (wrong, _) = absurd (wrong tag)

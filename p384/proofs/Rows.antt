@@ -1,0 +1,94 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Rows {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.p384.crate.needs {𝓁} use choose-returns-goal, mul-returns-goal, reduce-returns-goal, row-returns-goal
+from Rattle.p384.crate.proofs.Lists use read, seven, six
+from Rattle.p384.specs.Field use prime, value
+from Prim.Native.Nat use bit_and, bit_xor
+from native.Bits use bit_and-two-pow-sub-one, bit_and_comm, bit_xor-lt-two-pow, bit_xor-zero, bit_xor_cancel_left, bit_xor_comm, zero-bit_and
+from RattleGenerated.Prelude use ℕ, ◌+◌, ◌*◌, ◌-◌, ◌^◌, ◌≡◌, ◌<◌
+from native.Nat use mod-eq_of_lt, mul-le-mul
+from std.Bool use Bool, cond, false, true
+from native.Bool use ltb
+from std.List use List, [], ◌∷◌
+from std.Path use refl
+
+weight : (flag : Bool) → cond flag (2 ^ 64) 0 ≡ 2 ^ 64 * cond flag 1 0
+weight true = refl
+weight false = refl
+
+bound : (x b m before after : ℕ) → x < 2 ^ 64 → b < prime → m < 2 ^ 64 → before < 2 * prime
+    → after * 2 ^ 64 ≡ before + x * b + m * prime → after < 2 * prime
+bound x b m before after small_x small_b small_m small same =
+    omega (same, mul-le-mul {n₁ = x} {m₁ = b} {n₂ = 2 ^ 64 - 1} {m₂ = prime - 1} omega omega)
+
+pub choose-returns : choose-returns-goal
+choose-returns known = by_flag known.args.flag known.wrapping_sub-mask.result known.args.x known.args.y grind known.ranges.x known.ranges.y
+  where
+    by_flag : (flag : Bool) (mask x y : ℕ) → mask ≡ cond flag (2 ^ 64 - 1) 0 → x < 2 ^ 64 → y < 2 ^ 64
+        → bit_xor y (bit_and mask (bit_xor x y)) ≡ cond flag x y
+    by_flag true mask x y is small_x small_y =
+        rw (is, bit_and_comm (2 ^ 64 - 1) (bit_xor x y), bit_and-two-pow-sub-one 64 (bit_xor x y),
+          mod-eq_of_lt (bit_xor-lt-two-pow 64 x y small_x small_y), bit_xor_comm x y, bit_xor_cancel_left y x) refl
+    by_flag false mask x y is small_x small_y = rw (is, zero-bit_and (bit_xor x y), bit_xor-zero y) refl
+
+pub row-returns : row-returns-goal
+row-returns known =
+    let m = known.wrapping_mul-m.result in
+    let after = value [ known.carrying_mul_add-t1-2.result.0, known.carrying_mul_add-t2-2.result.0,
+          known.carrying_mul_add-t3-2.result.0, known.carrying_mul_add-t4-2.result.0, known.carrying_mul_add-t5-2.result.0,
+          known.carrying_add-t6-2.result.0,
+          cond known.carrying_add-t6.result.1 1 0 + cond known.carrying_add-t6-2.result.1 1 0 ] in
+    let same : after * 2 ^ 64 ≡ value known.args.t + known.args.x * value known.args.b.now + m * prime
+        = rw (seven known.args.t grind, six known.args.b.now grind)
+          (simp (read _ 0 _ known.element-t.is, read _ 1 _ known.element-t-2.is, read _ 2 _ known.element-t-3.is, read _ 3 _ known.element-t-4.is, read _ 4 _ known.element-t-5.is, read _ 5 _ known.element-t-6.is, read _ 6 _ known.element-t-7.is,
+              read _ 0 _ known.element-b.is, read _ 1 _ known.element-b-2.is, read _ 2 _ known.element-b-3.is, read _ 3 _ known.element-b-4.is, read _ 4 _ known.element-b-5.is, read _ 5 _ known.element-b-6.is)
+            (omega (weight known.carrying_add-t6.result.1, weight known.carrying_add-t6-2.result.1))) in
+    (bound known.args.x (value known.args.b.now) m (value known.args.t) after known.ranges.x omega known.wrapping_mul-m.range omega same, (m, same))
+
+pub reduce-returns : reduce-returns-goal
+reduce-returns known =
+    let low = [ known.element-t.value, known.element-t-2.value, known.element-t-3.value, known.element-t-4.value, known.element-t-5.value, known.element-t-6.value ] in
+    let taken = [ known.borrowing_sub-s0.result.0, known.borrowing_sub-s1.result.0, known.borrowing_sub-s2.result.0, known.borrowing_sub-s3.result.0, known.borrowing_sub-s4.result.0, known.borrowing_sub-s5.result.0 ] in
+    let whole : value known.args.t ≡ value low + 2 ^ 384 * known.element-t-7.value
+        = rw (seven known.args.t grind) (simp (read _ 0 _ known.element-t.is, read _ 1 _ known.element-t-2.is, read _ 2 _ known.element-t-3.is, read _ 3 _ known.element-t-4.is, read _ 4 _ known.element-t-5.is, read _ 5 _ known.element-t-6.is, read _ 6 _ known.element-t-7.is) omega) in
+    let less : value taken + 2 ^ 384 * known.borrowing_sub-less.result.0 + prime
+          ≡ value low + 2 ^ 384 * known.element-t-7.value + 2 ^ 448 * cond known.borrowing_sub-less.result.1 1 0
+        = omega (weight known.borrowing_sub-s0.result.1, weight known.borrowing_sub-s1.result.1, weight known.borrowing_sub-s2.result.1, weight known.borrowing_sub-s3.result.1, weight known.borrowing_sub-s4.result.1, weight known.borrowing_sub-s5.result.1, weight known.borrowing_sub-less.result.1) in
+    rw (known.choose.ensures.value, known.choose-2.ensures.value, known.choose-3.ensures.value, known.choose-4.ensures.value, known.choose-5.ensures.value, known.choose-6.ensures.value, whole)
+      (settle known.borrowing_sub-less.result.1 known.element-t.value known.element-t-2.value known.element-t-3.value known.element-t-4.value known.element-t-5.value known.element-t-6.value
+          known.borrowing_sub-s0.result.0 known.borrowing_sub-s1.result.0 known.borrowing_sub-s2.result.0 known.borrowing_sub-s3.result.0 known.borrowing_sub-s4.result.0 known.borrowing_sub-s5.result.0
+          known.element-t-7.value known.borrowing_sub-less.result.0 less
+        (rw (← whole) known.requires) omega omega)
+  where
+    settle : (less : Bool) (l0 l1 l2 l3 l4 l5 s0 s1 s2 s3 s4 s5 t s : ℕ)
+        → value [ s0, s1, s2, s3, s4, s5 ] + 2 ^ 384 * s + prime
+          ≡ value [ l0, l1, l2, l3, l4, l5 ] + 2 ^ 384 * t + 2 ^ 448 * cond less 1 0
+        → value [ l0, l1, l2, l3, l4, l5 ] + 2 ^ 384 * t < 2 * prime
+        → value [ s0, s1, s2, s3, s4, s5 ] < 2 ^ 384 → s < 2 ^ 64
+        → value [ cond less l0 s0, cond less l1 s1, cond less l2 s2, cond less l3 s3, cond less l4 s4, cond less l5 s5 ]
+          ≡ cond (ltb (value [ l0, l1, l2, l3, l4, l5 ] + 2 ^ 384 * t) prime) (value [ l0, l1, l2, l3, l4, l5 ] + 2 ^ 384 * t)
+              (value [ l0, l1, l2, l3, l4, l5 ] + 2 ^ 384 * t - prime)
+    settle true l0 l1 l2 l3 l4 l5 s0 s1 s2 s3 s4 s5 t s same small small_taken small_s = grind
+    settle false l0 l1 l2 l3 l4 l5 s0 s1 s2 s3 s4 s5 t s same small small_taken small_s = grind
+
+pub mul-returns : mul-returns-goal
+mul-returns known =
+    let ms = value [ known.row-t.ensures.value.1.0, known.row-t-2.ensures.value.1.0, known.row-t-3.ensures.value.1.0, known.row-t-4.ensures.value.1.0, known.row-t-5.ensures.value.1.0, known.row-t-6.ensures.value.1.0 ] in
+    let same : value known.row-t-6.result * 2 ^ 384 ≡ value known.args.a.now * value known.args.b.now + ms * prime
+        = rw (six known.args.a.now grind) (simp (read _ 0 _ known.element-a.is, read _ 1 _ known.element-a-2.is, read _ 2 _ known.element-a-3.is, read _ 3 _ known.element-a-4.is, read _ 4 _ known.element-a-5.is, read _ 5 _ known.element-a-6.is)
+          (chain (value known.args.b.now) known.element-a.value known.element-a-2.value known.element-a-3.value known.element-a-4.value known.element-a-5.value known.element-a-6.value
+            known.row-t.ensures.value.1.0 known.row-t-2.ensures.value.1.0 known.row-t-3.ensures.value.1.0 known.row-t-4.ensures.value.1.0 known.row-t-5.ensures.value.1.0 known.row-t-6.ensures.value.1.0
+            (value known.row-t.result) (value known.row-t-2.result) (value known.row-t-3.result) (value known.row-t-4.result) (value known.row-t-5.result) (value known.row-t-6.result)
+            known.row-t.ensures.value.1.1 known.row-t-2.ensures.value.1.1 known.row-t-3.ensures.value.1.1 known.row-t-4.ensures.value.1.1 known.row-t-5.ensures.value.1.1 known.row-t-6.ensures.value.1.1)) in
+    last (value known.row-t-6.result) (value known.reduce.result) (value known.args.a.now * value known.args.b.now) ms
+      known.reduce.ensures.value known.row-t-6.ensures.value.0 same
+  where
+    chain : (b a0 a1 a2 a3 a4 a5 m0 m1 m2 m3 m4 m5 r0 r1 r2 r3 r4 r5 : ℕ)
+        → r0 * 2 ^ 64 ≡ 0 + a0 * b + m0 * prime → r1 * 2 ^ 64 ≡ r0 + a1 * b + m1 * prime
+        → r2 * 2 ^ 64 ≡ r1 + a2 * b + m2 * prime → r3 * 2 ^ 64 ≡ r2 + a3 * b + m3 * prime
+        → r4 * 2 ^ 64 ≡ r3 + a4 * b + m4 * prime → r5 * 2 ^ 64 ≡ r4 + a5 * b + m5 * prime
+        → r5 * 2 ^ 384 ≡ value [ a0, a1, a2, a3, a4, a5 ] * b + value [ m0, m1, m2, m3, m4, m5 ] * prime
+    chain b a0 a1 a2 a3 a4 a5 m0 m1 m2 m3 m4 m5 r0 r1 r2 r3 r4 r5 e0 e1 e2 e3 e4 e5 = omega
+    last : (t r ab ms : ℕ) → r ≡ cond (ltb t prime) t (t - prime) → t < 2 * prime → t * 2 ^ 384 ≡ ab + ms * prime
+        → (r < prime) × ((m n : ℕ) × (r * 2 ^ 384 + n * prime ≡ ab + m * prime))
+    last t r ab ms is small same = (grind, (ms, cond (ltb t prime) 0 (2 ^ 384), grind))

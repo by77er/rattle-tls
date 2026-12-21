@@ -1,0 +1,58 @@
+//! Arithmetic modulo 2^255 - 19 (RFC 7748), on five limbs of 51 bits.
+
+#![targets("x86_64-linux")]
+#![total]
+#![never_panics]
+
+ghost { from Rattle.field25519.specs.Field use Are, Same, value };
+
+pub type Limbs = [u64; 5];
+
+const LOW: u128 = 0x8_0000_0000_0000;
+
+fn wide(x: u64, y: u64) -> u128
+    requires { (x ≤ 18014398509481984) × (y ≤ 576460752303423488) }
+    ensures { (result ≡ x * y) × (result ≤ 10384593717069655257060992658440192) }
+{
+    x as u128 * y as u128
+}
+
+/// Brings five sums back to limbs that are a little over 51 bits at most.
+fn carry(r0: u128, r1: u128, r2: u128, r3: u128, r4: u128) -> Limbs
+    requires {
+        (r0 ≤ 51922968585348276285304963292200960) × (r1 ≤ 51922968585348276285304963292200960)
+        × (r2 ≤ 51922968585348276285304963292200960) × (r3 ≤ 51922968585348276285304963292200960)
+        × (r4 ≤ 51922968585348276285304963292200960)
+    }
+    ensures { Are 2251799813685248 9007199254740992 result }
+    ensures same {
+        Same (value result)
+          (r0 + 2251799813685248 * r1 + 5070602400912917605986812821504 * r2
+            + 11417981541647679048466287755595961091061972992 * r3
+            + 25711008708143844408671393477458601640355247900524685364822016 * r4)
+    }
+{
+    let r1 = r1 + (r0 >> 51);
+    let r2 = r2 + (r1 >> 51);
+    let r3 = r3 + (r2 >> 51);
+    let r4 = r4 + (r3 >> 51);
+    let l0 = (r0 % LOW) + 19 * (r4 >> 51);
+    let l1 = (r1 % LOW) + (l0 >> 51);
+    [(l0 % LOW) as u64, l1 as u64, (r2 % LOW) as u64, (r3 % LOW) as u64, (r4 % LOW) as u64]
+}
+
+pub fn mul(a: &Limbs, b: &Limbs) -> Limbs
+    requires { Are 18014398509481984 18014398509481984 a.now × Are 18014398509481984 18014398509481984 b.now }
+    ensures { Are 2251799813685248 9007199254740992 result }
+    ensures same { Same (value result) (value a.now * value b.now) }
+{
+    let [a0, a1, a2, a3, a4] = *a;
+    let [b0, b1, b2, b3, b4] = *b;
+    let (c1, c2, c3, c4) = (19 * b1, 19 * b2, 19 * b3, 19 * b4);
+    let r0 = wide(a0, b0) + wide(a1, c4) + wide(a2, c3) + wide(a3, c2) + wide(a4, c1);
+    let r1 = wide(a0, b1) + wide(a1, b0) + wide(a2, c4) + wide(a3, c3) + wide(a4, c2);
+    let r2 = wide(a0, b2) + wide(a1, b1) + wide(a2, b0) + wide(a3, c4) + wide(a4, c3);
+    let r3 = wide(a0, b3) + wide(a1, b2) + wide(a2, b1) + wide(a3, b0) + wide(a4, c4);
+    let r4 = wide(a0, b4) + wide(a1, b3) + wide(a2, b2) + wide(a3, b1) + wide(a4, b0);
+    carry(r0, r1, r2, r3, r4)
+}

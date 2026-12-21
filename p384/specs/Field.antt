@@ -1,0 +1,18 @@
+-- Numbers modulo P-384's prime, as limbs of 64 bits with the lowest first.
+from RattleGenerated.Prelude use ℕ, ◌+◌, ◌*◌, ◌-◌, ◌^◌, ◌≡◌, ◌<◌
+from std.List use List, [], ◌∷◌
+
+abbrev pub prime : ℕ
+prime = 2 ^ 384 - 2 ^ 128 - 2 ^ 96 + 2 ^ 32 - 1
+
+abbrev pub value : List ℕ → ℕ
+value [] = 0
+value (limb ∷ rest) = limb + 2 ^ 64 * value rest
+
+-- One step of Montgomery's method.
+abbrev pub IsRow : (x b before after : ℕ) → Type 0
+IsRow x b before after = (m : ℕ) × (after * 2 ^ 64 ≡ before + x * b + m * prime)
+
+-- `c` is `a * b / 2^384`, but for multiples of the prime.
+abbrev pub IsProduct : (a b c : ℕ) → Type 0
+IsProduct a b c = (m n : ℕ) × (c * 2 ^ 384 + n * prime ≡ a * b + m * prime)

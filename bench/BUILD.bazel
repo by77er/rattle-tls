@@ -1,0 +1,17 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+[
+    rattle_binary(
+        name = name,
+        o3 = True,
+        proved = proved,
+        whole_program = True,
+        deps = [
+            "//chacha:chacha20",
+            "//field:field25519",
+            "//p384",
+            "@rattle//library/std",
+        ],
+    )
+    for name, proved in [("bench", False), ("bench.proved", True)]
+]

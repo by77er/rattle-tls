@@ -1,0 +1,49 @@
+-- ChaCha20-Poly1305, as RFC 8439 has it in 2.5 to 2.8.
+from Prim.Native.Nat use bit_and, suc, zero
+from Rattle.chacha20.specs.ChaCha use Encrypts, block
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from RattleGenerated.Prelude use ℕ, ◌+◌, ◌*◌, ◌-◌, ◌/◌, ◌%◌, ◌^◌, ◌≡◌
+from native.List use drop, length, replicate, take
+from std.List use List, [], ◌++◌, ◌∷◌
+
+-- 32-bit words, with the lowest byte of each first.
+unfoldable pub words : (count : ℕ) → List ℕ → List ℕ
+words zero _ = []
+words (suc count) bytes = of_little_endian (take 4 bytes) ∷ words count (drop 4 bytes)
+
+abbrev pub modulus : ℕ
+modulus = 2 ^ 130 - 5
+
+-- 2.5: `fuel` is at least the number of blocks.
+unfoldable pub accumulated : (fuel r sum : ℕ) → List ℕ → ℕ
+accumulated zero _ sum _ = sum
+accumulated (suc _) _ sum [] = sum
+accumulated (suc fuel) r sum (byte ∷ rest) =
+    let bytes = byte ∷ rest in
+    let part = take 16 bytes in
+    accumulated fuel r ((sum + of_little_endian part + 256 ^ length part) * r % modulus) (drop 16 bytes)
+
+unfoldable pub poly1305 : (r s : ℕ) → List ℕ → List ℕ
+poly1305 r s message =
+    let clamped = bit_and r 21267647620597763993911028882763415551 in
+    little_endian 16 (accumulated (length message) clamped 0 message + s)
+
+abbrev pub padding : List ℕ → List ℕ
+padding bytes = replicate ((16 - length bytes % 16) % 16) 0
+
+-- 2.8
+unfoldable pub tag_of : (key nonce aad cipher : List ℕ) → List ℕ
+tag_of key nonce aad cipher =
+    let one_time = block (words 8 key) 0 (words 3 nonce) in
+    let r = of_words (take 4 one_time) in
+    let s = of_words (take 4 (drop 4 one_time)) in
+    poly1305 r s
+      (aad ++ padding aad ++ cipher ++ padding cipher ++ little_endian 8 (length aad)
+        ++ little_endian 8 (length cipher))
+  where
+    of_words : List ℕ → ℕ
+    of_words [] = 0
+    of_words (word ∷ rest) = word + 2 ^ 32 * of_words rest
+
+abbrev pub Crypts : (key nonce from to : List ℕ) → Type 0
+Crypts key nonce from to = Encrypts (words 8 key) 1 (words 3 nonce) from to

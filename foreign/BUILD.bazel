@@ -1,0 +1,21 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+# OpenSSL 3.5's libcrypto from Debian, behind two small functions.
+cc_library(
+    name = "aead_c",
+    srcs = ["aead.c"],
+    linkopts = ["-lcrypto"],
+)
+
+rattle_binary(
+    name = "foreign",
+    axioms = ["foreign::ffi::*"],
+    cc_deps = [":aead_c"],
+    foreign_stack = 262144,
+    rust_deps = [],
+    deps = [
+        "//chacha:chacha20",
+        "@rattle//library/std",
+    ],
+)

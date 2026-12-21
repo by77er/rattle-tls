@@ -1,0 +1,29 @@
+from RattleGenerated.Prelude use ThisTarget
+mod Products {𝓁} ⦃this_target : ThisTarget⦄ where
+from Rattle.field25519.crate.needs {𝓁} use mul-returns-clause-same-goal
+from Rattle.field25519.specs.Field use Same, at, prime, value
+from RattleGenerated.Prelude use ℕ, Some, ◌+◌, ◌*◌, ◌≡◌
+from native.List use get_elem?, get_or
+from std.List use List, [], ◌∷◌
+from Prim.Native.Nat use suc, zero
+
+read : (all : List ℕ) (i v : ℕ) → get_elem? all i ≡ Some v → at all i ≡ v
+read [] i v is = grind
+read (_ ∷ _) zero v is = grind
+read (_ ∷ rest) (suc i) v is = read rest i v is
+
+-- What lies above 2^255 in a product. Each of these is worth 19, and so a multiple of the prime is left over.
+abbrev high : (a b : List ℕ) → ℕ
+high a b =
+    (at a 1 * at b 4 + at a 2 * at b 3 + at a 3 * at b 2 + at a 4 * at b 1)
+    + 2251799813685248 * (at a 2 * at b 4 + at a 3 * at b 3 + at a 4 * at b 2)
+    + 5070602400912917605986812821504 * (at a 3 * at b 4 + at a 4 * at b 3)
+    + 11417981541647679048466287755595961091061972992 * (at a 4 * at b 4)
+
+pub mul-returns-clause-same : mul-returns-clause-same-goal
+mul-returns-clause-same known =
+    let (times, same) = known.carry.ensures.same in
+    simp (read _ 0 _ known.element-a.is, read _ 1 _ known.element-a-2.is, read _ 2 _ known.element-a-3.is, read _ 3 _ known.element-a-4.is, read _ 4 _ known.element-a-5.is, read _ 0 _ known.element-b.is, read _ 1 _ known.element-b-2.is, read _ 2 _ known.element-b-3.is, read _ 3 _ known.element-b-4.is, read _ 4 _ known.element-b-5.is)
+      (times + high [ known.element-a.value, known.element-a-2.value, known.element-a-3.value, known.element-a-4.value, known.element-a-5.value ]
+          [ known.element-b.value, known.element-b-2.value, known.element-b-3.value, known.element-b-4.value, known.element-b-5.value ],
+        omega (same))

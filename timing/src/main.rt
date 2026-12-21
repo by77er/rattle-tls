@@ -1,0 +1,120 @@
+//! Functions that handle secrets, each kept apart, to see what the compiler makes of them.
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+use std::hint::black_box;
+
+#[inline(never)]
+fn choose_by_mask(flag: bool, x: u64, y: u64) -> u64 {
+    let mask = 0u64.wrapping_sub(flag as u64);
+    y ^ (mask & (x ^ y))
+}
+
+#[inline(never)]
+fn choose_by_if(flag: bool, x: u64, y: u64) -> u64 {
+    if flag { x } else { y }
+}
+
+#[inline(never)]
+fn swap_by_mask(flag: bool, a: &mut [u64; 5], b: &mut [u64; 5]) {
+    let mask = 0u64.wrapping_sub(flag as u64);
+    for i in 0..5 {
+        let t = mask & (a[i] ^ b[i]);
+        a[i] ^= t;
+        b[i] ^= t;
+    }
+}
+
+#[inline(never)]
+fn swap_by_if(flag: bool, a: &mut [u64; 5], b: &mut [u64; 5]) {
+    if flag {
+        std::mem::swap(a, b);
+    }
+}
+
+#[inline(never)]
+fn same_tag(a: &[u8; 16], b: &[u8; 16]) -> bool {
+    let mut difference = 0;
+    for i in 0..16 {
+        difference |= a[i] ^ b[i];
+    }
+    difference == 0
+}
+
+/// The message bit of ML-KEM, which some versions of Clang turned into a branch.
+#[inline(never)]
+fn message_bits(message: &[u8; 32], out: &mut [u16; 256]) {
+    for i in 0..32 {
+        for j in 0..8 {
+            let mask = 0u16.wrapping_sub(((message[i] >> j) & 1) as u16);
+            out[8 * i + j] = mask & 1665;
+        }
+    }
+}
+
+/// Division by ML-KEM's prime, as in KyberSlash.
+#[inline(never)]
+fn compress(x: u16) -> u16 {
+    (((x as u32 * 2 + 1664) / 3329) % 2) as u16
+}
+
+#[inline(never)]
+fn reduced(a: &[u64; 6], b: &[u64; 6]) -> [u64; 6] {
+    p384::mul(a, b)
+}
+
+#[inline(never)]
+fn product(a: &[u64; 5], b: &[u64; 5]) -> [u64; 5] {
+    field25519::mul(a, b)
+}
+
+/// Whether a wipe that nothing reads again stays in the program.
+#[inline(never)]
+fn uses_a_key(seed: u64) -> u64 {
+    let mut key = [seed; 8];
+    for i in 1..8 {
+        key[i] = key[i - 1].wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ seed;
+    }
+    let answer = key[7] ^ key[3] ^ look(&key);
+    key.fill(0);
+    answer
+}
+
+/// The same with `black_box`.
+#[inline(never)]
+fn uses_a_key_and_hides(seed: u64) -> u64 {
+    let mut key = [seed; 8];
+    for i in 1..8 {
+        key[i] = key[i - 1].wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ seed;
+    }
+    let answer = key[7] ^ key[3] ^ look(&key);
+    key.fill(0);
+    black_box(&key);
+    answer
+}
+
+#[inline(never)]
+fn look(key: &[u64; 8]) -> u64 {
+    key[1] ^ key[2].rotate_left(9)
+}
+
+fn main() {
+    let (mut a, mut b) = (black_box([1; 5]), black_box([2; 5]));
+    swap_by_mask(black_box(true), &mut a, &mut b);
+    swap_by_if(black_box(true), &mut a, &mut b);
+    let mut bits = [0; 256];
+    message_bits(&black_box([0x5a; 32]), &mut bits);
+    println!(
+        "{} {} {} {} {} {} {} {:?} {:?} {}",
+        choose_by_mask(black_box(true), black_box(1), black_box(2)),
+        choose_by_if(black_box(true), black_box(1), black_box(2)),
+        a[0],
+        same_tag(&black_box([1; 16]), &black_box([1; 16])),
+        bits[black_box(9)],
+        compress(black_box(900)),
+        uses_a_key(black_box(5)),
+        reduced(&black_box([1; 6]), &black_box([1; 6])),
+        product(&black_box([1; 5]), &black_box([1; 5])),
+        uses_a_key_and_hides(black_box(6)),
+    );
+}

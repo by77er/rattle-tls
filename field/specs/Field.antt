@@ -1,0 +1,23 @@
+-- Numbers modulo 2^255 - 19, as five limbs of 51 bits.
+from RattleGenerated.Prelude use ℕ, ◌+◌, ◌*◌, ◌≡◌, ◌≤◌
+from native.List use get_or
+from std.List use List
+
+abbrev pub at : List ℕ → ℕ → ℕ
+at limbs i = get_or limbs i 0
+
+abbrev pub prime : ℕ
+prime = 57896044618658097711785492504343953926634992332820282019728792003956564819949
+
+abbrev pub value : List ℕ → ℕ
+value a = at a 0 + 2251799813685248 * at a 1 + 5070602400912917605986812821504 * at a 2
+    + 11417981541647679048466287755595961091061972992 * at a 3
+    + 25711008708143844408671393477458601640355247900524685364822016 * at a 4
+
+-- The limb 1 may be up to `second`, and the others up to `most`.
+abbrev pub Are : (most second : ℕ) → List ℕ → Type 0
+Are most second a = (at a 0 ≤ most) × (at a 1 ≤ second) × (at a 2 ≤ most) × (at a 3 ≤ most) × (at a 4 ≤ most)
+
+-- `small` is `big` less some multiple of the prime.
+abbrev pub Same : (small big : ℕ) → Type 0
+Same small big = (times : ℕ) × (small + times * prime ≡ big)

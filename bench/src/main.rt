@@ -1,0 +1,40 @@
+//! How fast the experiments are. The code under test is the proved libraries'.
+#![dialect(Rust)]
+#![targets("x86_64-linux")]
+
+use std::hint::black_box;
+use std::time::Instant;
+
+fn main() {
+    let mut data = vec![7u8; 16384];
+    let start = Instant::now();
+    for i in 0..4000u32 {
+        chacha20::xor_stream(&black_box([1; 8]), 1, &[i, 0, 0], &mut data);
+    }
+    let took = start.elapsed().as_nanos() as u64;
+    println!("chacha20 bytewise: {} MB/s ({})", 4000 * 16384 * 1000 / took, black_box(data[5]));
+
+    let start = Instant::now();
+    let mut sum = 0u32;
+    for i in 0..1_000_000u32 {
+        sum ^= chacha20::block(&black_box([1; 8]), i, &[i, 0, 0])[3];
+    }
+    let took = start.elapsed().as_nanos() as u64;
+    println!("chacha20 block alone: {} MB/s ({})", 1_000_000 * 64 * 1000 / took, sum);
+
+    let start = Instant::now();
+    let mut a = black_box([3u64, 5, 7, 11, 13]);
+    for _ in 0..10_000_000u32 {
+        a = field25519::mul(&a, &a);
+    }
+    let took = start.elapsed().as_nanos() as u64;
+    println!("field mul: {} ps ({})", took / 10_000, a[0]);
+
+    let start = Instant::now();
+    let mut a = black_box([3u64, 5, 7, 11, 13, 1]);
+    for _ in 0..10_000_000u32 {
+        a = p384::mul(&a, &a);
+    }
+    let took = start.elapsed().as_nanos() as u64;
+    println!("p384 mul: {} ps ({})", took / 10_000, a[0]);
+}
