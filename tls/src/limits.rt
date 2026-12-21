@@ -1,0 +1,136 @@
+//! Limits of time for what carries the bytes. They know no runtime: the caller brings the clock.
+
+use crate::transport::Transport;
+use std::io;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+/// A timer of the caller's runtime.
+pub trait Alarm {
+    /// Sets it to go off after `time`, in place of what it was set to.
+    #[unconfined]
+    fn set(&mut self, time: Duration);
+
+    /// Is ready once it has gone off, and otherwise wakes the task then.
+    #[unconfined]
+    fn poll(&mut self, context: &mut Context<'_>) -> Poll<()>;
+}
+
+/// A transport that fails with `TimedOut` when it stands still. Put it between the socket and TLS.
+///
+/// - A read fails if no byte has moved, in either direction, for `limit`. It may take up to twice as long to notice.
+/// - A write, flush or close fails if it has waited for `limit`, even if the peer keeps talking.
+///
+/// A peer that sends one byte now and then stays. So also give the whole handshake a limit, with the runtime's own
+/// timeout around `accept` or `connect`, and count the connections.
+#[derive(Drop)]
+pub struct Limited<T: Transport + Drop, A: Alarm + Drop> {
+    below: T,
+    limit: Duration,
+    idle: A,
+    stuck: A,
+    is_idle_set: bool,
+    is_stuck_set: bool,
+    /// Bytes have moved since `idle` was set.
+    has_moved: bool,
+}
+
+#[total]
+fn late() -> io::Error {
+    io::Error::from(io::ErrorKind::TimedOut)
+}
+
+impl<T: Transport + Drop, A: Alarm + Drop> Limited<T, A> {
+    /// The two alarms are alike, one for reads and one for writes.
+    pub fn new(below: T, limit: Duration, idle: A, stuck: A) -> Limited<T, A> {
+        Limited { below, limit, idle, stuck, is_idle_set: false, is_stuck_set: false, has_moved: false }
+    }
+
+    /// Whether a read that waits has waited too long.
+    #[total]
+    #[unconfined]
+    fn is_idle(&mut self, context: &mut Context<'_>) -> bool {
+        if !self.is_idle_set {
+            self.is_idle_set = true;
+            self.has_moved = false;
+            self.idle.set(self.limit);
+        }
+        if self.idle.poll(context).is_pending() {
+            return false;
+        }
+        if !self.has_moved {
+            return true;
+        }
+        self.has_moved = false;
+        self.idle.set(self.limit);
+        self.idle.poll(context).is_ready()
+    }
+
+    /// Whether a write that waits has waited too long.
+    #[total]
+    #[unconfined]
+    fn is_stuck(&mut self, context: &mut Context<'_>) -> bool {
+        if !self.is_stuck_set {
+            self.is_stuck_set = true;
+            self.stuck.set(self.limit);
+        }
+        self.stuck.poll(context).is_ready()
+    }
+
+    /// Bytes have moved.
+    #[total]
+    fn went(&mut self) {
+        self.has_moved = true;
+        self.is_stuck_set = false;
+    }
+}
+
+impl<T: Transport + Drop, A: Alarm + Drop> Transport for Limited<T, A> {
+    #[total]
+    #[unconfined]
+    fn poll_read(&mut self, context: &mut Context<'_>, buffer: &mut [u8]) -> Poll<io::Result<usize>> {
+        let result = self.below.poll_read(context, buffer);
+        if result.is_ready() {
+            self.has_moved = true;
+        } else if self.is_idle(context) {
+            return Poll::Ready(Err(late()));
+        }
+        result
+    }
+
+    #[total]
+    #[unconfined]
+    fn poll_write(&mut self, context: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        let result = self.below.poll_write(context, bytes);
+        if result.is_ready() {
+            self.went();
+        } else if self.is_stuck(context) {
+            return Poll::Ready(Err(late()));
+        }
+        result
+    }
+
+    #[total]
+    #[unconfined]
+    fn poll_flush(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let result = self.below.poll_flush(context);
+        if result.is_ready() {
+            self.is_stuck_set = false;
+        } else if self.is_stuck(context) {
+            return Poll::Ready(Err(late()));
+        }
+        result
+    }
+
+    #[total]
+    #[unconfined]
+    fn poll_close(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        let result = self.below.poll_close(context);
+        if result.is_ready() {
+            self.is_stuck_set = false;
+        } else if self.is_stuck(context) {
+            return Poll::Ready(Err(late()));
+        }
+        result
+    }
+}

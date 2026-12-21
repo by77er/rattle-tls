@@ -10,6 +10,7 @@ rust_library(
     deps = [
         "@crates//:rustls",
         "@crates//:rustls-native-certs",
+        "@crates//:rustls_webpki",
     ],
 )
 

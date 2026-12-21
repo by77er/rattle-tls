@@ -2,18 +2,24 @@
 //!
 //!     server PORT CHAIN KEY [CLIENT_ROOTS [REVOKED]]
 //!
-//! With `CLIENT_ROOTS`, each client needs a certificate. Each answer tells how many certificates the client's chain has.
+//! With `CLIENT_ROOTS`, each client needs a certificate, and each answer tells how long that is.
+//!
+//! `HANDSHAKE_MS`, `IDLE_MS` and `CONNECTIONS` in the environment change its limits.
 
 #![targets("x86_64-linux")]
 
 use rattle_async::net::TcpStream;
+use rattle_async::time::{Sleep, timeout};
 use rattle_async::{Handle, Runtime};
 use rattle_h2::{Body, Field, Request, Reset, Response, Server};
-use rattle_tls::{Acceptor, Clients, TlsStream, Transport};
-use std::future::poll_fn;
+use rattle_tls::{Acceptor, Alarm, Clients, Limited, TlsStream, Transport};
+use std::boxed::Box;
+use std::future::{Future, poll_fn};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr};
+use std::pin::Pin;
 use std::string::String;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 use std::vec::Vec;
@@ -48,9 +54,62 @@ impl Transport for Socket {
     }
 }
 
+#[derive(Drop)]
+struct Timer {
+    handle: Handle,
+    sleep: Option<Pin<Box<Sleep>>>,
+}
+
+impl Alarm for Timer {
+    #[partial]
+    #[unconfined]
+    fn set(&mut self, time: Duration) {
+        self.sleep = Some(Box::pin(self.handle.sleep(time)));
+    }
+
+    #[partial]
+    #[unconfined]
+    fn poll(&mut self, context: &mut Context<'_>) -> Poll<()> {
+        match &mut self.sleep {
+            Some(sleep) => Sleep::poll(sleep.as_mut(), context),
+            None => Poll::Pending,
+        }
+    }
+}
+
+type Stream = TlsStream<Limited<Socket, Timer>>;
+
+/// What one client may take of us.
+#[derive(Clone, Copy)]
+struct Limits {
+    handshake: Duration,
+    idle: Duration,
+    connections: usize,
+}
+
+/// One of the connections that are allowed at once. Its drop gives the place back.
+struct Place(Arc<AtomicUsize>);
+
+impl Place {
+    #[partial]
+    #[unconfined]
+    fn take(count: &Arc<AtomicUsize>, most: usize) -> Option<Place> {
+        let place = Place(count.clone());
+        if count.fetch_add(1, Ordering::Relaxed) < most { Some(place) } else { None }
+    }
+}
+
+impl Drop for Place {
+    #[partial]
+    #[unconfined]
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 /// The same for HTTP/2, whose own trait has no flush yet. It reads whenever it waits, and that sends what is left.
 #[derive(Drop)]
-struct Secure(TlsStream<Socket>);
+struct Secure(Stream);
 
 impl rattle_h2::Transport for Secure {
     #[partial]
@@ -72,11 +131,11 @@ fn field(name: &[u8], value: &[u8]) -> Field {
 
 #[partial]
 #[unconfined]
-async fn answer(peer: Arc<Vec<Vec<u8>>>, request: Request, mut body: Body, response: Response) -> Result<(), Reset> {
+async fn answer(peer: Arc<Vec<u8>>, request: Request, mut body: Body, response: Response) -> Result<(), Reset> {
     let ok = [field(b":status", b"200"), field(b"content-type", b"text/plain")];
     match request.get(b":path") {
         Some(b"/") => {
-            let text = format!("Hello from Rattle, by HTTP/2 over TLS. Your chain has {}.\n", peer.len());
+            let text = format!("Hello from Rattle, by HTTP/2 over TLS. Your certificate has {} bytes.\n", peer.len());
             response.send(&ok)?.end(text.as_bytes()).await
         }
         Some(b"/echo") => {
@@ -101,13 +160,14 @@ async fn answer(peer: Arc<Vec<Vec<u8>>>, request: Request, mut body: Body, respo
 /// One answer for whatever was asked.
 #[partial]
 #[unconfined]
-async fn answer_old(mut stream: TlsStream<Socket>) -> Result<(), rattle_tls::Error> {
+async fn answer_old(mut stream: Stream) -> Result<(), rattle_tls::Error> {
     let mut asked = [0u8; 4096];
     let count = poll_fn(|context| stream.read(context, &mut asked)).await?;
     if count == 0 {
         return Ok(());
     }
-    let text = format!("Hello from Rattle, by HTTP/1.1 over TLS. Your chain has {}.\n", stream.peer().len());
+    let length = stream.peer().unwrap_or(&[]).len();
+    let text = format!("Hello from Rattle, by HTTP/1.1 over TLS. Your certificate has {} bytes.\n", length);
     let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", text.len());
     for part in [head, text] {
         let mut rest = part.as_bytes();
@@ -121,10 +181,16 @@ async fn answer_old(mut stream: TlsStream<Socket>) -> Result<(), rattle_tls::Err
 
 #[partial]
 #[unconfined]
-async fn talk(handle: Handle, acceptor: Arc<Acceptor>, stream: TcpStream) {
-    let stream = match acceptor.accept(Socket(stream)).await {
-        Ok(stream) => stream,
-        Err(error) => {
+async fn talk(handle: Handle, acceptor: Arc<Acceptor>, limits: Limits, _place: Place, stream: TcpStream) {
+    let timer = || Timer { handle: handle.clone(), sleep: None };
+    let below = Limited::new(Socket(stream), limits.idle, timer(), timer());
+    let stream = match timeout(&handle, limits.handshake, acceptor.accept(below)).await {
+        Ok(Ok(stream)) => stream,
+        Err(_) => {
+            println!("no handshake in time");
+            return;
+        }
+        Ok(Err(error)) => {
             println!("no handshake: {error:?}");
             return;
         }
@@ -135,7 +201,7 @@ async fn talk(handle: Handle, acceptor: Arc<Acceptor>, stream: TcpStream) {
         }
         return;
     }
-    let peer = Arc::new(stream.peer().to_vec());
+    let peer = Arc::new(stream.peer().unwrap_or(&[]).to_vec());
     let mut server = Server::new(Secure(stream));
     while let Some(next) = server.accept().await {
         match next {
@@ -149,13 +215,23 @@ async fn talk(handle: Handle, acceptor: Arc<Acceptor>, stream: TcpStream) {
 
 #[partial]
 #[unconfined]
-async fn serve(handle: Handle, port: u16, acceptor: Arc<Acceptor>) -> io::Result<()> {
+async fn serve(handle: Handle, port: u16, acceptor: Arc<Acceptor>, limits: Limits) -> io::Result<()> {
     let mut listener = handle.listen(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
     println!("ready");
+    let count = Arc::new(AtomicUsize::new(0));
     loop {
         let (stream, _address) = listener.accept().await?;
-        let _task = handle.spawn(talk(handle.clone(), acceptor.clone(), stream));
+        // One too many is closed at once.
+        if let Some(place) = Place::take(&count, limits.connections) {
+            let _task = handle.spawn(talk(handle.clone(), acceptor.clone(), limits, place, stream));
+        }
     }
+}
+
+#[partial]
+#[unconfined]
+fn setting(name: &str, default: u64) -> u64 {
+    env::var(name).ok().and_then(|text| text.parse().ok()).unwrap_or(default)
 }
 
 #[partial]
@@ -168,7 +244,13 @@ fn main() {
         None => Vec::new(),
     };
     let (chain, key, roots, revoked) = (read(2), read(3), read(4), read(5));
-    let clients = if roots.is_empty() { Clients::Unknown } else { Clients::Known { roots: &roots, revoked: &revoked } };
+    let revoked = if all.len() > 5 { Some(revoked.as_slice()) } else { None };
+    let clients = if roots.is_empty() { Clients::Unknown } else { Clients::Known { roots: &roots, revoked } };
+    let limits = Limits {
+        handshake: Duration::from_millis(setting("HANDSHAKE_MS", 10_000)),
+        idle: Duration::from_millis(setting("IDLE_MS", 120_000)),
+        connections: setting("CONNECTIONS", 1000) as usize,
+    };
     let acceptor = match Acceptor::new(&chain, &key, clients, &[b"h2", b"http/1.1"]) {
         Ok(acceptor) => Arc::new(acceptor),
         Err(error) => {
@@ -178,7 +260,7 @@ fn main() {
     };
     let runtime = Runtime::new(4).unwrap();
     let handle = runtime.handle().clone();
-    if let Ok(Err(error)) = runtime.run(serve(handle, port, acceptor)) {
+    if let Ok(Err(error)) = runtime.run(serve(handle, port, acceptor, limits)) {
         println!("{error}");
     }
 }

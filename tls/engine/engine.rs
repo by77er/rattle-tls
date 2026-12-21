@@ -1,11 +1,12 @@
 //! rustls as a machine that turns bytes into bytes. It has no socket and starts no thread.
 //!
-//! Everything here is called from `tls/src/engine.rt`. No panic leaves this file, and a session that fails stays failed.
+//! Everything here is called from `tls/src/engine.rt`. No panic of the library leaves this file, as
+//! long as the program is built with `panic=unwind`, and a session that fails stays failed. Its texts hold no input.
 #![forbid(unsafe_code)]
 
 use rustls::client::WebPkiServerVerifier;
 use rustls::crypto::{CryptoProvider, aws_lc_rs};
-use rustls::pki_types::pem::PemObject;
+use rustls::pki_types::pem::{self, PemObject};
 use rustls::pki_types::{CertificateDer, CertificateRevocationListDer, PrivateKeyDer, ServerName};
 use rustls::server::WebPkiClientVerifier;
 use rustls::{ClientConfig, ClientConnection, Connection, RootCertStore, ServerConfig, ServerConnection};
@@ -35,19 +36,36 @@ pub struct Config {
 }
 
 fn caught<T>(step: impl FnOnce() -> Result<T, Reason>) -> Result<T, String> {
-    match catch_unwind(AssertUnwindSafe(step)) {
-        Ok(result) => result.map_err(|reason| reason.to_string()),
+    match catch_unwind(AssertUnwindSafe(|| step().map_err(|reason| reason.to_string()))) {
+        Ok(result) => result,
         Err(_) => Err("the TLS library panicked".into()),
     }
+}
+
+fn discard<T>(it: T) {
+    let _ = catch_unwind(AssertUnwindSafe(|| drop(it)));
 }
 
 fn provider() -> Arc<CryptoProvider> {
     Arc::new(aws_lc_rs::default_provider())
 }
 
-fn certificates(pem: &[u8]) -> Result<Vec<CertificateDer<'static>>, Reason> {
-    let all = CertificateDer::pem_slice_iter(pem).collect::<Result<Vec<_>, _>>()?;
-    if all.is_empty() { Err("there is no certificate in the PEM text".into()) } else { Ok(all) }
+/// The library's own text can quote the input, which may be a private key. So this gives none of it.
+fn unreadable(_: pem::Error, what: &str) -> Reason {
+    format!("can't read the PEM text of {what}").into()
+}
+
+fn items<T: PemObject>(text: &[u8], what: &str) -> Result<Vec<T>, Reason> {
+    let all = T::pem_slice_iter(text).collect::<Result<Vec<T>, _>>().map_err(|error| unreadable(error, what))?;
+    if all.is_empty() { Err(format!("there is no PEM text of {what}").into()) } else { Ok(all) }
+}
+
+fn certificates(text: &[u8]) -> Result<Vec<CertificateDer<'static>>, Reason> {
+    items(text, "a certificate")
+}
+
+fn private_key(text: &[u8]) -> Result<PrivateKeyDer<'static>, Reason> {
+    PrivateKeyDer::from_pem_slice(text).map_err(|error| unreadable(error, "a private key"))
 }
 
 fn roots(pem: &[u8]) -> Result<Arc<RootCertStore>, Reason> {
@@ -58,15 +76,29 @@ fn roots(pem: &[u8]) -> Result<Arc<RootCertStore>, Reason> {
     Ok(Arc::new(store))
 }
 
+/// As OpenSSL does, this takes other roots if `SSL_CERT_FILE` or `SSL_CERT_DIR` say so.
 fn system_roots() -> Result<Arc<RootCertStore>, Reason> {
     let mut store = RootCertStore::empty();
     let found = rustls_native_certs::load_native_certs();
     store.add_parsable_certificates(found.certs);
-    if store.is_empty() { Err("the system has no root certificates".into()) } else { Ok(Arc::new(store)) }
+    if store.is_empty() {
+        let reasons: Vec<String> = found.errors.iter().map(|error| error.to_string()).collect();
+        return Err(format!("the system has no root certificates that can be read. {}", reasons.join(", ")).into());
+    }
+    Ok(Arc::new(store))
 }
 
-fn revoked(pem: &[u8]) -> Result<Vec<CertificateRevocationListDer<'static>>, Reason> {
-    Ok(CertificateRevocationListDer::pem_slice_iter(pem).collect::<Result<Vec<_>, _>>()?)
+/// The library would use only the first of an authority's lists, whichever is newer. So two of them are an error.
+fn revoked(text: &[u8]) -> Result<Vec<CertificateRevocationListDer<'static>>, Reason> {
+    let lists: Vec<CertificateRevocationListDer<'static>> = items(text, "a revocation list")?;
+    let mut authorities = std::collections::BTreeSet::new();
+    for list in &lists {
+        let list = webpki::CertRevocationList::from(webpki::BorrowedCertRevocationList::from_der(list)?);
+        if !authorities.insert(list.issuer().to_vec()) {
+            return Err("there are two revocation lists of one authority".into());
+        }
+    }
+    Ok(lists)
 }
 
 /// Each name is one byte of length and then its bytes, as in the ALPN extension (RFC 7301, 3.1).
@@ -82,7 +114,8 @@ fn protocols(mut wire: &[u8]) -> Result<Vec<Vec<u8>>, Reason> {
 
 impl Config {
     /// A server. With `client_roots`, it asks each client for a certificate that ends in one of them, and without
-    /// `optional` it refuses clients that have none. `lists` are certificate revocation lists. All are PEM but `alpn`.
+    /// `optional` it refuses clients that have none. `lists` are certificate revocation lists, at most one of each authority, or
+    /// nothing for no such check. All are PEM but `alpn`.
     pub fn server(chain: &[u8], key: &[u8], client_roots: &[u8], optional: bool, lists: &[u8], alpn: &[u8]) -> Config {
         let kind = caught(|| {
             let builder = ServerConfig::builder_with_provider(provider())
@@ -91,17 +124,16 @@ impl Config {
                 builder.with_no_client_auth()
             } else {
                 let verifier = WebPkiClientVerifier::builder_with_provider(roots(client_roots)?, provider());
-                let lists = revoked(lists)?;
                 let verifier = if lists.is_empty() {
                     verifier
                 } else {
-                    // A list says something about the certificates of its own authority alone. An old list counts as none.
-                    verifier.with_crls(lists).only_check_end_entity_revocation().enforce_revocation_expiration()
+                    // This asks for a current list of each authority between the client and the root, and of the root.
+                    verifier.with_crls(revoked(lists)?).enforce_revocation_expiration()
                 };
                 let verifier = if optional { verifier.allow_unauthenticated() } else { verifier };
                 builder.with_client_cert_verifier(verifier.build()?)
             };
-            let mut config = builder.with_single_cert(certificates(chain)?, PrivateKeyDer::from_pem_slice(key)?)?;
+            let mut config = builder.with_single_cert(certificates(chain)?, private_key(key)?)?;
             config.alpn_protocols = protocols(alpn)?;
             // There is no resumption, so each connection checks its certificates anew.
             config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
@@ -122,7 +154,7 @@ impl Config {
             let mut config = if chain.is_empty() && key.is_empty() {
                 builder.with_no_client_auth()
             } else {
-                builder.with_client_auth_cert(certificates(chain)?, PrivateKeyDer::from_pem_slice(key)?)?
+                builder.with_client_auth_cert(certificates(chain)?, private_key(key)?)?
             };
             config.alpn_protocols = protocols(alpn)?;
             config.resumption = rustls::client::Resumption::disabled();
@@ -140,9 +172,21 @@ impl Config {
     }
 }
 
+impl Drop for Config {
+    fn drop(&mut self) {
+        discard(std::mem::replace(&mut self.kind, Err(String::new())));
+    }
+}
+
 /// One connection.
 pub struct Session {
     tls: Result<Connection, String>,
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.end(String::new());
+    }
 }
 
 impl Session {
@@ -159,51 +203,58 @@ impl Session {
         Session { tls }
     }
 
-    /// Runs `step`. If that panics, the session is over.
-    fn run(&mut self, step: impl FnOnce(&mut Connection) -> usize) -> usize {
+    fn end(&mut self, problem: String) {
+        discard(std::mem::replace(&mut self.tls, Err(problem)));
+    }
+
+    /// Runs `step`. If that panics or gives an error, the session is over at once, with no alert.
+    fn run(&mut self, step: impl FnOnce(&mut Connection) -> Result<usize, Reason>) -> usize {
         let Ok(tls) = &mut self.tls else { return FAILED };
-        match caught(|| Ok(step(tls))) {
+        match caught(|| step(tls)) {
             Ok(count) => count,
             Err(problem) => {
-                self.tls = Err(problem);
+                self.end(problem);
                 FAILED
             }
         }
     }
 
-    /// Takes bytes from the peer, and gives how many it took. It takes at least one, unless `bytes` is empty.
+    /// Takes bytes from the peer, and gives how many it took. It takes at least one, unless `bytes` is
+    /// empty or the peer has said that there would be no more.
     pub fn give(&mut self, mut bytes: &[u8]) -> usize {
-        self.run(|tls| match tls.read_tls(&mut bytes) {
+        self.run(|tls| {
+            let taken = tls.read_tls(&mut bytes)?;
             // If this fails, `status` says so, and `take` still gives the alert that tells the peer.
-            Ok(taken) => tls.process_new_packets().map_or(FAILED, |_| taken),
-            Err(_) => FAILED,
+            Ok(tls.process_new_packets().map_or(FAILED, |_| taken))
         })
     }
 
-    /// Fills `out` with bytes for the peer, and gives how many. 0 means that there are none.
+    /// Fills `out` with bytes for the peer, and gives how many. 0 means that there are none, or no room.
     pub fn take(&mut self, mut out: &mut [u8]) -> usize {
-        self.run(|tls| if tls.wants_write() { tls.write_tls(&mut out).unwrap_or(FAILED) } else { 0 })
+        self.run(|tls| Ok(if tls.wants_write() { tls.write_tls(&mut out)? } else { 0 }))
     }
 
     /// Fills `out` with what the peer said, and gives how many bytes. 0 means that `status` tells more.
     pub fn read(&mut self, out: &mut [u8]) -> usize {
-        self.run(|tls| tls.reader().read(out).unwrap_or(0))
+        self.run(|tls| Ok(tls.reader().read(out).unwrap_or(0)))
     }
 
-    /// Says something to the peer, and gives how many bytes it accepted.
+    /// Says something to the peer, and gives how many bytes it accepted. This is for an open session: before that they
+    /// would wait here, and be lost if the handshake failed.
     pub fn write(&mut self, bytes: &[u8]) -> usize {
-        self.run(|tls| tls.writer().write(bytes).unwrap_or(FAILED))
+        self.run(|tls| Ok(tls.writer().write(bytes)?))
     }
 
     /// Tells the peer that nothing more will come.
     pub fn close(&mut self) {
         self.run(|tls| {
             tls.send_close_notify();
-            0
+            Ok(0)
         });
     }
 
     /// Where the session is. It is `ENDED` only after the peer's close_notify, which is encrypted and checked like data.
+    /// `read` may still have something then, so empty it first.
     pub fn status(&mut self) -> u8 {
         let mut status = BROKEN;
         self.run(|tls| {
@@ -213,44 +264,50 @@ impl Session {
                 Ok(_) if tls.is_handshaking() => SHAKING,
                 Ok(_) => OPEN,
             };
-            0
+            Ok(0)
         });
         status
     }
 
     /// Copies a text about why the session is broken, and gives its length.
     pub fn problem(&mut self, out: &mut [u8]) -> usize {
-        let text = match &mut self.tls {
-            Err(problem) => problem.clone(),
-            Ok(tls) => tls.process_new_packets().err().map_or(String::new(), |error| error.to_string()),
-        };
+        let mut text = String::new();
+        self.run(|tls| {
+            text = tls.process_new_packets().err().map_or(String::new(), |error| error.to_string());
+            Ok(0)
+        });
+        if let Err(problem) = &self.tls {
+            text.clone_from(problem);
+        }
         copy(text.as_bytes(), out)
     }
 
     /// Copies the name of the protocol that ALPN chose, and gives its length, which is 0 if it chose none.
+    /// A server chooses before it knows who the client is.
     pub fn protocol(&self, out: &mut [u8]) -> usize {
         let name = self.tls.as_ref().ok().and_then(|tls| tls.alpn_protocol());
         copy(name.unwrap_or_default(), out)
     }
 
-    /// The length of certificate `place` of the peer's chain, whose first is the peer's own. 0 means that there is none.
+    /// The length of the peer's own certificate. 0 means that there is none.
     ///
-    /// rustls has them only after it has checked the chain and the peer's signature.
-    pub fn certificate_length(&self, place: usize) -> usize {
-        self.certificate(place).len()
+    /// rustls has it only after it has checked its chain and the peer's signature. Others that the peer sent aren't
+    /// told: some may have no part in the chain that was checked.
+    pub fn certificate_length(&self) -> usize {
+        self.certificate().len()
     }
 
     /// Copies that certificate, as DER, and gives how many bytes it copied.
-    pub fn copy_certificate(&self, place: usize, out: &mut [u8]) -> usize {
-        copy(self.certificate(place), out)
+    pub fn copy_certificate(&self, out: &mut [u8]) -> usize {
+        copy(self.certificate(), out)
     }
 
-    fn certificate(&self, place: usize) -> &[u8] {
+    fn certificate(&self) -> &[u8] {
         let Ok(tls) = &self.tls else { return &[] };
         if tls.is_handshaking() {
             return &[];
         }
-        tls.peer_certificates().and_then(|all| all.get(place)).map_or(&[], |it| it.as_ref())
+        tls.peer_certificates().and_then(|all| all.first()).map_or(&[], |it| it.as_ref())
     }
 }
 

@@ -18,8 +18,27 @@ issue mallory clients clientAuth
 issue stranger strangers clientAuth
 issue shop clients serverAuth subjectAltName=DNS:shop
 issue late clients clientAuth "" "-not_before 20250101000000Z -not_after 20250201000000Z"
-# The authority takes mallory's certificate back.
-printf '[ca]\ndefault_ca=c\n[c]\ndatabase=index.txt\ncrlnumber=crlnumber\ndefault_md=sha384\ndefault_crl_days=30\n' > ca.cnf
-: > index.txt; echo 01 > crlnumber
-openssl ca -config ca.cnf -cert clients.pem -keyfile clients.key -revoke mallory.pem 2>/dev/null
-openssl ca -config ca.cnf -cert clients.pem -keyfile clients.key -gencrl -out revoked.pem 2>/dev/null
+# Two authorities below `clients`, and a client of each, who shows both certificates.
+for name in middle gone; do
+    openssl req $curve -keyout $name.key -out $name.csr -subj "/CN=test $name" 2>/dev/null
+    printf "basicConstraints=critical,CA:TRUE\nkeyUsage=critical,keyCertSign,cRLSign\n" > $name.ext
+    openssl x509 -req -in $name.csr -CA clients.pem -CAkey clients.key -sha384 -extfile $name.ext -out $name.pem -days 30 2>/dev/null
+done
+issue deep middle clientAuth; cat middle.pem >> deep.pem
+issue lost gone clientAuth; cat gone.pem >> lost.pem
+# A client who also shows a certificate that has no part in its chain.
+cat alice.pem strangers.pem > extra.pem; cp alice.key extra.key
+
+# `clients` takes back the certificates of mallory and `gone`.
+list() { # authority, what it takes back
+    mkdir -p ca-$1; : > ca-$1/index.txt; echo 01 > ca-$1/number
+    printf "[ca]\ndefault_ca=c\n[c]\ndatabase=ca-$1/index.txt\ncrlnumber=ca-$1/number\ndefault_md=sha384\ndefault_crl_days=30\n" > ca-$1/cnf
+    for it in $2; do openssl ca -config ca-$1/cnf -cert $1.pem -keyfile $1.key -revoke $it.pem 2>/dev/null; done
+    openssl ca -config ca-$1/cnf -cert $1.pem -keyfile $1.key -gencrl -out $1.crl 2>/dev/null
+}
+list clients "mallory gone"; list middle; list gone
+cat clients.crl middle.crl gone.crl > revoked.pem
+openssl crl -in clients.crl -outform DER -out revoked.der
+openssl ca -config ca-clients/cnf -cert clients.pem -keyfile clients.key -gencrl -crl_lastupdate 20250101000000Z -crl_nextupdate 20250201000000Z -out old.crl 2>/dev/null
+# A key whose line breaks were lost.
+tr -d '\n' < localhost.key > flat.key

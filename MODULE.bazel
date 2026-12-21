@@ -50,6 +50,11 @@ crate.spec(
     version = "=0.23.49",
 )
 crate.spec(
+    default_features = False,
+    package = "rustls-webpki",
+    version = "0.103",
+)
+crate.spec(
     package = "rustls-native-certs",
     version = "0.8",
 )

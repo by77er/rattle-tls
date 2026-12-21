@@ -48,6 +48,12 @@ pub enum Phase {
 /// How much is read and written at once. A record has at most 16,640 bytes and five in front (RFC 9846, 5.2).
 const CHUNK: usize = 16_645;
 
+/// How often one poll goes to the socket before it lets other tasks run. So each poll ends, whatever the peer sends.
+const TURNS: u32 = 64;
+
+/// How many bytes a peer may send before the handshake is done. A long certificate chain has a tenth of that.
+const HANDSHAKE: u64 = 262_144;
+
 /// A connection whose handshake is done.
 #[derive(Drop)]
 pub struct TlsStream<T: Transport + Drop> {
@@ -56,6 +62,8 @@ pub struct TlsStream<T: Transport + Drop> {
     phase: Phase,
     /// We have said that nothing more will come.
     closed: bool,
+    /// What carries the bytes takes no more. We may still get to read what the peer said before.
+    mute: bool,
     /// Bytes from the peer, of which `used` up to `filled` are for the session.
     input: Vec<u8>,
     used: usize,
@@ -64,8 +72,12 @@ pub struct TlsStream<T: Transport + Drop> {
     output: Vec<u8>,
     sent: usize,
     ready: usize,
+    /// How many bytes the session has taken from the peer.
+    taken: u64,
+    /// The last poll stopped by itself, so nobody else will wake the task.
+    again: bool,
     protocol: Vec<u8>,
-    peer: Vec<Vec<u8>>,
+    peer: Vec<u8>,
     ghost within: {
         (used ≤ filled) × (filled ≤ length input) × (sent ≤ ready) × (ready ≤ length output)
     },
@@ -82,12 +94,15 @@ impl<T: Transport + Drop> TlsStream<T> {
             session,
             phase: Phase::Shaking,
             closed: false,
+            mute: false,
             input: std::vec![0; CHUNK],
             used: 0,
             filled: 0,
             output: std::vec![0; CHUNK],
             sent: 0,
             ready: 0,
+            taken: 0,
+            again: false,
             protocol: Vec::new(),
             peer: Vec::new(),
         };
@@ -100,15 +115,16 @@ impl<T: Transport + Drop> TlsStream<T> {
         &self.protocol
     }
 
-    /// The peer's certificate chain, each as DER, with its own first.
+    /// The peer's own certificate, as DER. For a server, this is `None` if the client gave none.
     ///
-    /// The library has checked the chain up to one of the roots, and that the peer has the first one's key. For a
-    /// server, this is empty if the client gave none. It says nothing about which clients may do what.
-    pub fn peer(&self) -> &[Vec<u8>] {
-        &self.peer
+    /// The library has checked its chain up to one of the roots, and that the peer has its key. That says nothing about
+    /// which clients may do what.
+    pub fn peer(&self) -> Option<&[u8]> {
+        if self.peer.is_empty() { None } else { Some(&self.peer) }
     }
 
     /// Ends the connection here, and gives the reason.
+    #[total]
     fn fail(&mut self, error: Error) -> Error
         ensures { (self.new.phase ≡ Failed) × (result ≡ error) }
     {
@@ -117,9 +133,17 @@ impl<T: Transport + Drop> TlsStream<T> {
     }
 
     /// The library's own reason.
-    #[partial]
+    #[total]
     fn fail_by_session(&mut self) -> Error
         ensures { self.new.phase ≡ Failed }
+    {
+        let error = self.reason();
+        self.fail(error)
+    }
+
+    #[total]
+    fn reason(&mut self) -> Error
+        ensures { self.new.phase ≡ self.old.phase }
     {
         let mut text = [0u8; 256];
         let count = engine::problem(&mut self.session, &mut text);
@@ -127,50 +151,74 @@ impl<T: Transport + Drop> TlsStream<T> {
             Some(text) => String::from(String::from_utf8_lossy(text)),
             None => String::new(),
         };
-        self.fail(Error::Tls(text))
+        Error::Tls(text)
+    }
+
+    /// Nothing can be sent any more. It is up to the caller whether the connection is over.
+    #[total]
+    fn silence(&mut self)
+        ensures { self.new.phase ≡ self.old.phase }
+    {
+        self.mute = true;
+        self.sent = 0;
+        self.ready = 0;
     }
 
     /// Sends all encrypted bytes that there are.
-    #[partial]
+    #[total]
     #[unconfined]
     fn push(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Error>>
-        ensures { (error : _) → result ≡ Ready (Err error) → self.new.phase ≡ Failed }
-        ensures same { (result ≡ Ready (Ok tt) → self.new.phase ≡ self.old.phase) × (result ≡ Pending → self.new.phase ≡ self.old.phase) }
+        ensures { self.new.phase ≡ self.old.phase }
     {
-        loop {
+        if self.mute {
+            return Poll::Ready(Err(Error::Io(io::Error::from(io::ErrorKind::BrokenPipe))));
+        }
+        let mut turns = TURNS;
+        while turns > 0 {
+            turns -= 1;
             if self.sent == self.ready {
                 let count = engine::take(&mut self.session, &mut self.output);
                 if count == 0 {
                     return match self.below.poll_flush(context) {
-                        Poll::Ready(Err(error)) => Poll::Ready(Err(self.fail(Error::Io(error)))),
+                        Poll::Ready(Err(error)) => {
+                            self.silence();
+                            Poll::Ready(Err(Error::Io(error)))
+                        }
                         Poll::Ready(Ok(())) => Poll::Ready(Ok(())),
                         Poll::Pending => Poll::Pending,
                     };
                 }
                 if count > self.output.len() {
-                    return Poll::Ready(Err(self.fail_by_session()));
+                    self.silence();
+                    return Poll::Ready(Err(self.reason()));
                 }
                 self.sent = 0;
                 self.ready = count;
             }
             match self.below.poll_write(context, &self.output[self.sent..self.ready]) {
                 Poll::Ready(Ok(0)) => {
-                    let error = io::Error::from(io::ErrorKind::WriteZero);
-                    return Poll::Ready(Err(self.fail(Error::Io(error))));
+                    self.silence();
+                    return Poll::Ready(Err(Error::Io(io::Error::from(io::ErrorKind::WriteZero))));
                 }
                 Poll::Ready(Ok(count)) => self.sent += count,
-                Poll::Ready(Err(error)) => return Poll::Ready(Err(self.fail(Error::Io(error)))),
+                Poll::Ready(Err(error)) => {
+                    self.silence();
+                    return Poll::Ready(Err(Error::Io(error)));
+                }
                 Poll::Pending => return Poll::Pending,
             }
         }
+        self.again = true;
+        Poll::Pending
     }
 
     /// Gives the session some more of the peer's bytes.
-    #[partial]
+    #[total]
     #[unconfined]
     fn pull(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Error>>
         ensures { (error : _) → result ≡ Ready (Err error) → self.new.phase ≡ Failed }
         ensures same { (result ≡ Ready (Ok tt) → self.new.phase ≡ self.old.phase) × (result ≡ Pending → self.new.phase ≡ self.old.phase) }
+        ensures progress { result ≡ Ready (Ok tt) → self.old.taken < self.new.taken }
     {
         if self.used == self.filled {
             match self.below.poll_read(context, &mut self.input) {
@@ -188,11 +236,26 @@ impl<T: Transport + Drop> TlsStream<T> {
             // The peer may still take the alert that says what was wrong.
             let error = self.fail_by_session();
             let _ = self.push(context);
-            self.phase = Phase::Failed;
             return Poll::Ready(Err(error));
         }
         self.used += count;
+        let Some(taken) = self.taken.checked_add(count as u64) else {
+            return Poll::Ready(Err(self.fail(Error::Over)));
+        };
+        self.taken = taken;
         Poll::Ready(Ok(()))
+    }
+
+    /// Asks to be polled again if a poll stopped only because it had its turn.
+    #[partial]
+    #[unconfined]
+    fn wake(&mut self, context: &mut Context<'_>)
+        ensures { self.new.phase ≡ self.old.phase }
+    {
+        if self.again {
+            self.again = false;
+            context.waker().wake_by_ref();
+        }
     }
 
     #[partial]
@@ -200,23 +263,40 @@ impl<T: Transport + Drop> TlsStream<T> {
     fn poll_shake(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Error>>
         ensures { result ≡ Ready (Ok tt) → self.new.phase ≡ Open }
     {
-        loop {
-            let is_sent = match self.push(context) {
-                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-                Poll::Ready(Ok(())) => true,
-                Poll::Pending => false,
-            };
+        let result = self.try_shake(context);
+        self.wake(context);
+        result
+    }
+
+    #[total]
+    #[unconfined]
+    fn try_shake(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Error>>
+        ensures { result ≡ Ready (Ok tt) → self.new.phase ≡ Open }
+    {
+        let mut turns = TURNS;
+        while turns > 0 {
+            turns -= 1;
+            let sending = self.push(context);
             let status = engine::status(&mut self.session);
             if status == OPEN || status == ENDED {
-                if !is_sent {
-                    return Poll::Pending;
+                match sending {
+                    Poll::Ready(Ok(())) => {
+                        self.phase = Phase::Open;
+                        return Poll::Ready(self.meet());
+                    }
+                    Poll::Pending => return Poll::Pending,
+                    // The peer may have said why it takes no more, so that is still read.
+                    Poll::Ready(Err(error)) => {
+                        if status == ENDED {
+                            return Poll::Ready(Err(self.fail(error)));
+                        }
+                    }
                 }
-                self.phase = Phase::Open;
-                self.meet();
-                return Poll::Ready(Ok(()));
-            }
-            if status != SHAKING {
+            } else if status != SHAKING {
                 return Poll::Ready(Err(self.fail_by_session()));
+            }
+            if self.taken > HANDSHAKE {
+                return Poll::Ready(Err(self.fail(Error::Tls(String::from("the handshake is too long")))));
             }
             match self.pull(context) {
                 Poll::Ready(Ok(())) => {}
@@ -224,31 +304,33 @@ impl<T: Transport + Drop> TlsStream<T> {
                 Poll::Pending => return Poll::Pending,
             }
         }
+        self.again = true;
+        Poll::Pending
     }
 
-    /// Learns what was agreed on, and who the peer is.
-    #[partial]
-    fn meet(&mut self)
+    /// Learns what was agreed on, and who the peer is. If that can't be told, there is no connection.
+    #[total]
+    fn meet(&mut self) -> Result<(), Error>
         requires { self.old.phase ≡ Open }
-        ensures { self.new.phase ≡ Open }
+        ensures { result ≡ Ok tt → self.new.phase ≡ Open }
     {
         let mut name = [0u8; 255];
         let count = engine::protocol(&self.session, &mut name);
-        if let Some(name) = name.get(..count) {
-            self.protocol = name.to_vec();
+        let Some(name) = name.get(..count) else {
+            return Err(self.fail_by_session());
+        };
+        self.protocol = name.to_vec();
+        let length = engine::certificate_length(&self.session);
+        // A handshake message that rustls takes is never longer.
+        if length > 65_535 {
+            return Err(self.fail_by_session());
         }
-        let mut place = 0;
-        // No chain that the library accepts is as long as this.
-        while place < 16 {
-            let length = engine::certificate_length(&self.session, place);
-            if length == 0 || length > 65_536 {
-                break;
-            }
-            let mut certificate = std::vec![0; length];
-            engine::copy_certificate(&self.session, place, &mut certificate);
-            self.peer.push(certificate);
-            place += 1;
+        let mut certificate = std::vec![0; length];
+        if engine::copy_certificate(&self.session, &mut certificate) != length {
+            return Err(self.fail_by_session());
         }
+        self.peer = certificate;
+        Ok(())
     }
 
     /// Reads what the peer said.
@@ -263,18 +345,31 @@ impl<T: Transport + Drop> TlsStream<T> {
         ensures failed { (error : _) → result ≡ Ready (Err error) → self.new.phase ≡ Failed }
         ensures stays { self.old.phase ≡ Failed → self.new.phase ≡ Failed }
     {
-        if self.phase == Phase::Failed {
+        let result = self.try_read(context, buffer);
+        self.wake(context);
+        result
+    }
+
+    #[total]
+    #[unconfined]
+    fn try_read(&mut self, context: &mut Context<'_>, buffer: &mut [u8]) -> Poll<Result<usize, Error>>
+        ensures { (count : ℕ) → result ≡ Ready (Ok count) → count ≤ length buffer.new }
+        ensures end { result ≡ Ready (Ok 0) → 0 < length buffer.old → self.new.phase ≡ Ended }
+        ensures failed { (error : _) → result ≡ Ready (Err error) → self.new.phase ≡ Failed }
+        ensures stays { self.old.phase ≡ Failed → self.new.phase ≡ Failed }
+    {
+        if matches!(self.phase, Phase::Failed) {
             return Poll::Ready(Err(Error::Over));
         }
         if buffer.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        loop {
-            // A read can leave something to send, such as the answer to a key update.
-            if let Poll::Ready(Err(error)) = self.push(context) {
-                return Poll::Ready(Err(error));
-            }
-            if self.phase == Phase::Ended {
+        let mut turns = TURNS;
+        while turns > 0 {
+            turns -= 1;
+            // What a write left goes on from here. If it can't, the peer may still have said something, such as why.
+            let _ = self.push(context);
+            if matches!(self.phase, Phase::Ended) {
                 return Poll::Ready(Ok(0));
             }
             let count = engine::read(&mut self.session, buffer);
@@ -298,6 +393,8 @@ impl<T: Transport + Drop> TlsStream<T> {
                 Poll::Pending => return Poll::Pending,
             }
         }
+        self.again = true;
+        Poll::Pending
     }
 
     /// Encrypts some of the bytes. They may wait here until a flush or the next read.
@@ -307,7 +404,18 @@ impl<T: Transport + Drop> TlsStream<T> {
         ensures { (count : ℕ) → result ≡ Ready (Ok count) → count ≤ length bytes.now }
         ensures failed { self.old.phase ≡ Failed → (self.new.phase ≡ Failed) × ((count : ℕ) → result ≡ Ready (Ok count) → ⊥) }
     {
-        if self.phase == Phase::Failed || self.closed {
+        let result = self.try_write(context, bytes);
+        self.wake(context);
+        result
+    }
+
+    #[total]
+    #[unconfined]
+    fn try_write(&mut self, context: &mut Context<'_>, bytes: &[u8]) -> Poll<Result<usize, Error>>
+        ensures { (count : ℕ) → result ≡ Ready (Ok count) → count ≤ length bytes.now }
+        ensures failed { self.old.phase ≡ Failed → (self.new.phase ≡ Failed) × ((count : ℕ) → result ≡ Ready (Ok count) → ⊥) }
+    {
+        if matches!(self.phase, Phase::Failed) || self.closed {
             return Poll::Ready(Err(Error::Over));
         }
         if bytes.is_empty() {
@@ -316,7 +424,7 @@ impl<T: Transport + Drop> TlsStream<T> {
         // What was taken before goes first, so that no more than one call's bytes wait here.
         match self.push(context) {
             Poll::Ready(Ok(())) => {}
-            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(self.fail(error))),
             Poll::Pending => return Poll::Pending,
         }
         let count = engine::write(&mut self.session, bytes);
@@ -324,7 +432,7 @@ impl<T: Transport + Drop> TlsStream<T> {
             return Poll::Ready(Err(self.fail_by_session()));
         }
         if let Poll::Ready(Err(error)) = self.push(context) {
-            return Poll::Ready(Err(error));
+            return Poll::Ready(Err(self.fail(error)));
         }
         Poll::Ready(Ok(count))
     }
@@ -333,17 +441,36 @@ impl<T: Transport + Drop> TlsStream<T> {
     #[partial]
     #[unconfined]
     pub fn flush(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Error>> {
-        if self.phase == Phase::Failed {
+        let result = self.try_flush(context);
+        self.wake(context);
+        result
+    }
+
+    #[total]
+    #[unconfined]
+    fn try_flush(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        if matches!(self.phase, Phase::Failed) {
             return Poll::Ready(Err(Error::Over));
         }
-        self.push(context)
+        match self.push(context) {
+            Poll::Ready(Err(error)) => Poll::Ready(Err(self.fail(error))),
+            other => other,
+        }
     }
 
     /// Sends all that was written, and then says that nothing more will come. Reading can go on.
     #[partial]
     #[unconfined]
     pub fn close(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Error>> {
-        if self.phase == Phase::Failed {
+        let result = self.try_close(context);
+        self.wake(context);
+        result
+    }
+
+    #[total]
+    #[unconfined]
+    fn try_close(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        if matches!(self.phase, Phase::Failed) {
             return Poll::Ready(Err(Error::Over));
         }
         if !self.closed {
@@ -352,7 +479,7 @@ impl<T: Transport + Drop> TlsStream<T> {
         }
         match self.push(context) {
             Poll::Ready(Ok(())) => {}
-            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(self.fail(error))),
             Poll::Pending => return Poll::Pending,
         }
         match self.below.poll_close(context) {

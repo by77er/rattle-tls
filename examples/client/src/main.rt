@@ -50,7 +50,7 @@ impl Transport for Socket {
 #[unconfined]
 async fn ask(connector: Connector, socket: TcpStream, name: String) -> Result<Vec<u8>, Error> {
     let mut stream = connector.connect(&name, Socket(socket)).await?;
-    println!("connected, the server's chain has {}", stream.peer().len());
+    println!("connected, the server's certificate has {} bytes", stream.peer().unwrap_or(&[]).len());
     let text = format!("GET / HTTP/1.1\r\nhost: {name}\r\nconnection: close\r\n\r\n");
     let mut rest = text.as_bytes();
     while !rest.is_empty() {

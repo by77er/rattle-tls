@@ -12,10 +12,13 @@ pub enum Clients<'a> {
     /// It doesn't ask who they are.
     Unknown,
     /// It asks. A client may have no certificate, and then [`TlsStream::peer`] is empty. A wrong one is refused.
-    Asked { roots: &'a [u8], revoked: &'a [u8] },
-    /// Each needs a certificate that ends in one of `roots` and that no list in `revoked` names. With no list there is
-    /// no such check. With one, each certificate needs a current list of its authority.
-    Known { roots: &'a [u8], revoked: &'a [u8] },
+    Asked { roots: &'a [u8], revoked: Option<&'a [u8]> },
+    /// Each needs a certificate that ends in one of `roots`.
+    ///
+    /// `None` for `revoked` means that no certificate is ever taken back. Otherwise it is one revocation list of each
+    /// authority between a client and the root, and of the root itself. If one is missing or out of date, all clients
+    /// that need it are refused.
+    Known { roots: &'a [u8], revoked: Option<&'a [u8]> },
 }
 
 /// The names for ALPN on the wire (RFC 7301, 3.1). A name that is empty or longer than 255 bytes is left out.
@@ -44,8 +47,8 @@ impl Acceptor {
     /// `chain` starts with the server's own certificate. `protocols` are for ALPN, with the best one first.
     #[partial]
     pub fn new(chain: &[u8], key: &[u8], clients: Clients<'_>, protocols: &[&[u8]]) -> Result<Acceptor, Error> {
-        let (roots, revoked, optional): (&[u8], &[u8], bool) = match clients {
-            Clients::Unknown => (&[], &[], true),
+        let (roots, revoked, optional): (&[u8], Option<&[u8]>, bool) = match clients {
+            Clients::Unknown => (&[], None, true),
             Clients::Asked { roots, revoked } => (roots, revoked, true),
             Clients::Known { roots, revoked } => (roots, revoked, false),
         };
@@ -53,6 +56,13 @@ impl Acceptor {
         if roots.is_empty() && !matches!(clients, Clients::Unknown) {
             return Err(Error::Tls(String::from("there are no roots to check clients by")));
         }
+        let revoked = match revoked {
+            Some(revoked) if revoked.is_empty() => {
+                return Err(Error::Tls(String::from("the revocation list is empty")));
+            }
+            Some(revoked) => revoked,
+            None => &[],
+        };
         Ok(Acceptor(checked(engine::server_config(chain, key, roots, optional, revoked, &wire(protocols)))?))
     }
 

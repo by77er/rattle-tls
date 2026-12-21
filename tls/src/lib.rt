@@ -6,10 +6,12 @@
 #![targets("x86_64-linux")]
 
 mod engine;
+pub mod limits;
 pub mod settings;
 pub mod stream;
 pub mod transport;
 
+pub use limits::{Alarm, Limited};
 pub use settings::{Acceptor, Clients, Connector};
 pub use stream::{Error, Phase, TlsStream};
 pub use transport::Transport;

@@ -5,7 +5,7 @@ root = pathlib.Path(__file__).resolve().parent.parent
 here = pathlib.Path(tempfile.mkdtemp(prefix="tls-test-"))
 subprocess.run([root / "tests/certificates.sh", here], check=True)
 server, client = (root / f"bazel-bin/examples/{it}/{it}" for it in ("server", "client"))
-OPEN, KNOWN, CUT, FLIP, LATE = 18501, 18502, 18503, 18504, 18505
+OPEN, KNOWN, CUT, FLIP, SHORT, OLD, FEW = range(18501, 18508)
 good = True
 
 def check(name, output, *wanted, refused=()):
@@ -14,9 +14,9 @@ def check(name, output, *wanted, refused=()):
     good &= right
     print("ok " if right else "BAD", name, "" if right else f"| {output.strip()[-400:]}", flush=True)
 
-def start(port, *more):
+def start(port, *more, **limits):
     log = open(here / f"{port}.log", "w+")
-    process = subprocess.Popen([server, str(port), here / "localhost.pem", here / "localhost.key", *more], stdout=log, stderr=log)
+    process = subprocess.Popen([server, str(port), here / "localhost.pem", here / "localhost.key", *more], stdout=log, stderr=log, env=os.environ | limits)
     while "ready" not in (here / f"{port}.log").read_text():
         assert process.poll() is None, (here / f"{port}.log").read_text()
         time.sleep(0.02)
@@ -73,7 +73,27 @@ def flipping(port, to, places):
             for it in ((a, b, None), (b, a, place)): threading.Thread(target=pump, args=it, daemon=True).start()
     threading.Thread(target=talk, daemon=True).start()
 
-servers = [start(OPEN), start(KNOWN, here / "clients.pem", here / "revoked.pem")]
+def settings(key="localhost.key", *more):
+    """What the server says of settings that it must not take."""
+    try: return run(server, 18599, here / "localhost.pem", here / key, *(here / it for it in more))
+    except subprocess.TimeoutExpired: return "it runs"
+
+def ends(port, data, most):
+    """Sends `data`, and tells whether the server ended the connection within `most` seconds."""
+    with socket.create_connection(("127.0.0.1", port)) as it:
+        it.settimeout(most); begin = time.time()
+        try:
+            it.sendall(data)
+            while it.recv(4096): pass
+        except TimeoutError: return "still open"
+        except OSError: pass
+        return f"ended after {time.time() - begin:.1f} s"
+
+servers = [
+    start(OPEN), start(KNOWN, here / "clients.pem", here / "revoked.pem"),
+    start(SHORT, HANDSHAKE_MS="1500", IDLE_MS="700"), start(OLD, here / "clients.pem", here / "old.crl"),
+    start(FEW, CONNECTIONS="3"),
+]
 try:
     check("curl, HTTP/2", curl(OPEN, "/", "-v"), "HTTP/2 over TLS", "TLSv1.3")
     check("curl, HTTP/1.1", curl(OPEN, "/", "--http1.1"), "HTTP/1.1 over TLS")
@@ -88,13 +108,16 @@ try:
         many = list(pool.map(lambda _: curl(OPEN), range(100)))
     check("100 connections, 20 at once", str(sum("HTTP/2 over TLS" in it for it in many)), "100")
 
-    check("known client", curl(KNOWN, "/", *by("alice")), "Your chain has 1")
-    for name in ("mallory", "stranger", "shop", "late"):
+    check("known client", curl(KNOWN, "/", *by("alice")), "Your certificate has", refused=["has 0 bytes"])
+    size = curl(KNOWN, "/", *by("alice")).split("certificate has")[1]
+    check("a client's other certificates aren't told", curl(KNOWN, "/", *by("extra")), "certificate has" + size)
+    check("a client of an authority in between", curl(KNOWN, "/", *by("deep")), "Your certificate has")
+    for name in ("mallory", "stranger", "shop", "late", "lost"):
         check(f"client that is refused: {name}", curl(KNOWN, "/", *by(name)), "curl: (", refused=["Hello"])
     check("client with no certificate is refused", curl(KNOWN), "curl: (", refused=["Hello"])
 
-    check("our client", ours(OPEN), "ended well: Hello", "chain has 1")
-    check("our client with a certificate", ours(KNOWN, "localhost", "servers", "alice.pem", "alice.key"), "ended well: Hello", "Your chain has 1")
+    check("our client", ours(OPEN), "ended well: Hello", "certificate has")
+    check("our client with a certificate", ours(KNOWN, "localhost", "servers", "alice.pem", "alice.key"), "ended well: Hello", "Your certificate has" + size.rstrip())
     check("our client without one is refused", ours(KNOWN), "failed", refused=["ended well"])
     check("our client, revoked", ours(KNOWN, "localhost", "servers", "mallory.pem", "mallory.key"), "failed", refused=["ended well"])
     check("our client, another name", ours(OPEN, "elsewhere"), "failed", refused=["connected"])
@@ -120,6 +143,26 @@ try:
     wrong = [it for it in answers if it != "waits" and "failed" not in it]
     check(f"one changed bit at {len(places)} places, of which {waits} wait", f"{len(wrong)} wrong {wrong[:2]}", "0 wrong")
 
+    secret = (here / "localhost.key").read_text().splitlines()[1]
+    flat = settings("flat.key")
+    check("an unreadable key isn't quoted", flat, "bad settings", refused=[secret, ", ".join(str(it) for it in secret[:8].encode())])
+    (here / "empty").write_bytes(b""); (here / "twice.crl").write_bytes((here / "clients.crl").read_bytes() * 2)
+    for name in ("revoked.der", "empty", "twice.crl", "clients.pem"):
+        check(f"a revocation file that is refused: {name}", settings("localhost.key", "clients.pem", name), "bad settings", "revocation list")
+    check("an old revocation list lets nobody in", curl(OLD, "/", *by("alice")), "curl: (", refused=["Hello"])
+
+    # A handshake message that claims to be as long as one may be, a record that never ends, and nothing at all.
+    claim = b"\x01\x00\xff\xff" + bytes(65535)
+    huge = b"".join(b"\x16\x03\x01" + len(it).to_bytes(2) + it for it in (claim[at:at + 16384] for at in range(0, len(claim), 16384)))
+    check("a huge handshake message", ends(OPEN, huge, 5), "ended")
+    for name, data in (("nothing", b""), ("half a record", b"\x16\x03\x01\x02\x00\x01")):
+        check(f"a client that sends {name}", ends(SHORT, data, 5), "ended")
+    many = [socket.create_connection(("127.0.0.1", FEW)) for _ in range(3)]; time.sleep(0.2)
+    check("one connection too many", ends(FEW, b"", 3), "ended after 0.")
+    for it in many: it.close()
+    time.sleep(0.2)
+    check("and room again once they are gone", curl(FEW), "HTTP/2 over TLS")
+
     for size in (1, 5, 100, 70000):
         with socket.create_connection(("127.0.0.1", OPEN)) as it:
             it.settimeout(5)
@@ -133,5 +176,5 @@ try:
 finally:
     for it in servers: it.kill()
 print(f"logs in {here}")
-for port in (OPEN, KNOWN): print(port, sorted(set((here / f"{port}.log").read_text().splitlines()))[:14])
+for port in (OPEN, KNOWN, SHORT, OLD, FEW): print(port, sorted(set((here / f"{port}.log").read_text().splitlines()))[:14])
 sys.exit(not good)
