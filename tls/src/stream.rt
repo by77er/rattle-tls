@@ -1,0 +1,388 @@
+//! A TLS connection.
+
+ghost { from Rattle.rattle_tls.types use Ended, Failed, Open, Shaking };
+
+use crate::engine::{self, ENDED, OPEN, SHAKING, Session};
+use crate::transport::Transport;
+use std::future::poll_fn;
+use std::io;
+use std::string::String;
+use std::task::{Context, Poll};
+use std::vec::Vec;
+
+/// Why a connection is over.
+#[derive(Debug, Drop)]
+pub enum Error {
+    /// What carries the bytes has failed.
+    Io(io::Error),
+    /// The bytes ended without the peer's word that this was all, so somebody may have cut them off.
+    Cut,
+    /// The peer isn't who it should be, or broke the protocol, or gave an alert.
+    Tls(String),
+    /// It is over, and an earlier call said why. Or it was closed, and this was a write.
+    Over,
+}
+
+impl From<Error> for io::Error {
+    fn from(error: Error) -> io::Error {
+        match error {
+            Error::Io(error) => error,
+            Error::Cut => io::Error::from(io::ErrorKind::UnexpectedEof),
+            Error::Tls(_) => io::Error::from(io::ErrorKind::InvalidData),
+            Error::Over => io::Error::from(io::ErrorKind::BrokenPipe),
+        }
+    }
+}
+
+/// How far a connection is.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Phase {
+    Shaking,
+    Open,
+    /// The peer said that it has no more to say. We still can.
+    Ended,
+    /// Nothing works any more.
+    Failed,
+}
+
+/// How much is read and written at once. A record has at most 16,640 bytes and five in front (RFC 9846, 5.2).
+const CHUNK: usize = 16_645;
+
+/// A connection whose handshake is done.
+#[derive(Drop)]
+pub struct TlsStream<T: Transport + Drop> {
+    below: T,
+    session: Session,
+    phase: Phase,
+    /// We have said that nothing more will come.
+    closed: bool,
+    /// Bytes from the peer, of which `used` up to `filled` are for the session.
+    input: Vec<u8>,
+    used: usize,
+    filled: usize,
+    /// Bytes for the peer, of which `sent` up to `ready` are still to send.
+    output: Vec<u8>,
+    sent: usize,
+    ready: usize,
+    protocol: Vec<u8>,
+    peer: Vec<Vec<u8>>,
+    ghost within: {
+        (used ≤ filled) × (filled ≤ length input) × (sent ≤ ready) × (ready ≤ length output)
+    },
+    /// Who the peer is and what it speaks isn't told before the handshake is done.
+    ghost secret: { phase ≡ Shaking → (length protocol ≡ 0) × (length peer ≡ 0) },
+}
+
+impl<T: Transport + Drop> TlsStream<T> {
+    #[partial]
+    #[unconfined]
+    pub(crate) async fn shake(session: Session, below: T) -> Result<TlsStream<T>, Error> {
+        let mut stream = TlsStream {
+            below,
+            session,
+            phase: Phase::Shaking,
+            closed: false,
+            input: std::vec![0; CHUNK],
+            used: 0,
+            filled: 0,
+            output: std::vec![0; CHUNK],
+            sent: 0,
+            ready: 0,
+            protocol: Vec::new(),
+            peer: Vec::new(),
+        };
+        poll_fn(|context| stream.poll_shake(context)).await?;
+        Ok(stream)
+    }
+
+    /// The protocol that ALPN chose, such as `h2`. It is empty if there was no choice.
+    pub fn protocol(&self) -> &[u8] {
+        &self.protocol
+    }
+
+    /// The peer's certificate chain, each as DER, with its own first.
+    ///
+    /// The library has checked the chain up to one of the roots, and that the peer has the first one's key. For a
+    /// server, this is empty if the client gave none. It says nothing about which clients may do what.
+    pub fn peer(&self) -> &[Vec<u8>] {
+        &self.peer
+    }
+
+    /// Ends the connection here, and gives the reason.
+    fn fail(&mut self, error: Error) -> Error
+        ensures { (self.new.phase ≡ Failed) × (result ≡ error) }
+    {
+        self.phase = Phase::Failed;
+        error
+    }
+
+    /// The library's own reason.
+    #[partial]
+    fn fail_by_session(&mut self) -> Error
+        ensures { self.new.phase ≡ Failed }
+    {
+        let mut text = [0u8; 256];
+        let count = engine::problem(&mut self.session, &mut text);
+        let text = match text.get(..count) {
+            Some(text) => String::from(String::from_utf8_lossy(text)),
+            None => String::new(),
+        };
+        self.fail(Error::Tls(text))
+    }
+
+    /// Sends all encrypted bytes that there are.
+    #[partial]
+    #[unconfined]
+    fn push(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Error>>
+        ensures { (error : _) → result ≡ Ready (Err error) → self.new.phase ≡ Failed }
+        ensures same { (result ≡ Ready (Ok tt) → self.new.phase ≡ self.old.phase) × (result ≡ Pending → self.new.phase ≡ self.old.phase) }
+    {
+        loop {
+            if self.sent == self.ready {
+                let count = engine::take(&mut self.session, &mut self.output);
+                if count == 0 {
+                    return match self.below.poll_flush(context) {
+                        Poll::Ready(Err(error)) => Poll::Ready(Err(self.fail(Error::Io(error)))),
+                        Poll::Ready(Ok(())) => Poll::Ready(Ok(())),
+                        Poll::Pending => Poll::Pending,
+                    };
+                }
+                if count > self.output.len() {
+                    return Poll::Ready(Err(self.fail_by_session()));
+                }
+                self.sent = 0;
+                self.ready = count;
+            }
+            match self.below.poll_write(context, &self.output[self.sent..self.ready]) {
+                Poll::Ready(Ok(0)) => {
+                    let error = io::Error::from(io::ErrorKind::WriteZero);
+                    return Poll::Ready(Err(self.fail(Error::Io(error))));
+                }
+                Poll::Ready(Ok(count)) => self.sent += count,
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(self.fail(Error::Io(error)))),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    }
+
+    /// Gives the session some more of the peer's bytes.
+    #[partial]
+    #[unconfined]
+    fn pull(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Error>>
+        ensures { (error : _) → result ≡ Ready (Err error) → self.new.phase ≡ Failed }
+        ensures same { (result ≡ Ready (Ok tt) → self.new.phase ≡ self.old.phase) × (result ≡ Pending → self.new.phase ≡ self.old.phase) }
+    {
+        if self.used == self.filled {
+            match self.below.poll_read(context, &mut self.input) {
+                Poll::Ready(Ok(0)) => return Poll::Ready(Err(self.fail(Error::Cut))),
+                Poll::Ready(Ok(count)) => {
+                    self.used = 0;
+                    self.filled = count;
+                }
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(self.fail(Error::Io(error)))),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+        let count = engine::give(&mut self.session, &self.input[self.used..self.filled]);
+        if count == 0 || count > self.filled - self.used {
+            // The peer may still take the alert that says what was wrong.
+            let error = self.fail_by_session();
+            let _ = self.push(context);
+            self.phase = Phase::Failed;
+            return Poll::Ready(Err(error));
+        }
+        self.used += count;
+        Poll::Ready(Ok(()))
+    }
+
+    #[partial]
+    #[unconfined]
+    fn poll_shake(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        loop {
+            let is_sent = match self.push(context) {
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Ready(Ok(())) => true,
+                Poll::Pending => false,
+            };
+            let status = engine::status(&mut self.session);
+            if status == OPEN || status == ENDED {
+                if !is_sent {
+                    return Poll::Pending;
+                }
+                self.phase = Phase::Open;
+                self.meet();
+                return Poll::Ready(Ok(()));
+            }
+            if status != SHAKING {
+                return Poll::Ready(Err(self.fail_by_session()));
+            }
+            match self.pull(context) {
+                Poll::Ready(Ok(())) => {}
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    }
+
+    /// Learns what was agreed on, and who the peer is.
+    #[partial]
+    fn meet(&mut self)
+        requires { self.old.phase ≡ Open }
+        ensures { self.new.phase ≡ Open }
+    {
+        let mut name = [0u8; 255];
+        let count = engine::protocol(&self.session, &mut name);
+        if let Some(name) = name.get(..count) {
+            self.protocol = name.to_vec();
+        }
+        let mut place = 0;
+        // No chain that the library accepts is as long as this.
+        while place < 16 {
+            let length = engine::certificate_length(&self.session, place);
+            if length == 0 || length > 65_536 {
+                break;
+            }
+            let mut certificate = std::vec![0; length];
+            engine::copy_certificate(&self.session, place, &mut certificate);
+            self.peer.push(certificate);
+            place += 1;
+        }
+    }
+
+    /// Reads what the peer said.
+    ///
+    /// It gives 0 for a buffer that isn't empty only if the peer has said that this was all. If the bytes just stop,
+    /// that is [`Error::Cut`].
+    #[partial]
+    #[unconfined]
+    pub fn read(&mut self, context: &mut Context<'_>, buffer: &mut [u8]) -> Poll<Result<usize, Error>>
+        ensures { (count : ℕ) → result ≡ Ready (Ok count) → count ≤ length buffer.new }
+        ensures end { result ≡ Ready (Ok 0) → 0 < length buffer.old → self.new.phase ≡ Ended }
+        ensures failed { (error : _) → result ≡ Ready (Err error) → self.new.phase ≡ Failed }
+        ensures stays { self.old.phase ≡ Failed → self.new.phase ≡ Failed }
+    {
+        if self.phase == Phase::Failed {
+            return Poll::Ready(Err(Error::Over));
+        }
+        if buffer.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        loop {
+            // A read can leave something to send, such as the answer to a key update.
+            if let Poll::Ready(Err(error)) = self.push(context) {
+                return Poll::Ready(Err(error));
+            }
+            if self.phase == Phase::Ended {
+                return Poll::Ready(Ok(0));
+            }
+            let count = engine::read(&mut self.session, buffer);
+            if count > buffer.len() {
+                return Poll::Ready(Err(self.fail_by_session()));
+            }
+            if count > 0 {
+                return Poll::Ready(Ok(count));
+            }
+            let status = engine::status(&mut self.session);
+            if status == ENDED {
+                self.phase = Phase::Ended;
+                return Poll::Ready(Ok(0));
+            }
+            if status != OPEN {
+                return Poll::Ready(Err(self.fail_by_session()));
+            }
+            match self.pull(context) {
+                Poll::Ready(Ok(())) => {}
+                Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+                Poll::Pending => return Poll::Pending,
+            }
+        }
+    }
+
+    /// Encrypts some of the bytes. They may wait here until a flush or the next read.
+    #[partial]
+    #[unconfined]
+    pub fn write(&mut self, context: &mut Context<'_>, bytes: &[u8]) -> Poll<Result<usize, Error>>
+        ensures { (count : ℕ) → result ≡ Ready (Ok count) → count ≤ length bytes.now }
+        ensures failed { self.old.phase ≡ Failed → (self.new.phase ≡ Failed) × ((count : ℕ) → result ≡ Ready (Ok count) → ⊥) }
+    {
+        if self.phase == Phase::Failed || self.closed {
+            return Poll::Ready(Err(Error::Over));
+        }
+        if bytes.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
+        // What was taken before goes first, so that no more than one call's bytes wait here.
+        match self.push(context) {
+            Poll::Ready(Ok(())) => {}
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Pending => return Poll::Pending,
+        }
+        let count = engine::write(&mut self.session, bytes);
+        if count == 0 || count > bytes.len() {
+            return Poll::Ready(Err(self.fail_by_session()));
+        }
+        if let Poll::Ready(Err(error)) = self.push(context) {
+            return Poll::Ready(Err(error));
+        }
+        Poll::Ready(Ok(count))
+    }
+
+    /// Sends all that was written.
+    #[partial]
+    #[unconfined]
+    pub fn flush(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        if self.phase == Phase::Failed {
+            return Poll::Ready(Err(Error::Over));
+        }
+        self.push(context)
+    }
+
+    /// Sends all that was written, and then says that nothing more will come. Reading can go on.
+    #[partial]
+    #[unconfined]
+    pub fn close(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        if self.phase == Phase::Failed {
+            return Poll::Ready(Err(Error::Over));
+        }
+        if !self.closed {
+            self.closed = true;
+            engine::close(&mut self.session);
+        }
+        match self.push(context) {
+            Poll::Ready(Ok(())) => {}
+            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
+            Poll::Pending => return Poll::Pending,
+        }
+        match self.below.poll_close(context) {
+            Poll::Ready(Err(error)) => Poll::Ready(Err(self.fail(Error::Io(error)))),
+            Poll::Ready(Ok(())) => Poll::Ready(Ok(())),
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+impl<T: Transport + Drop> Transport for TlsStream<T> {
+    #[partial]
+    #[unconfined]
+    fn poll_read(&mut self, context: &mut Context<'_>, buffer: &mut [u8]) -> Poll<io::Result<usize>> {
+        self.read(context, buffer).map_err(io::Error::from)
+    }
+
+    #[partial]
+    #[unconfined]
+    fn poll_write(&mut self, context: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        self.write(context, bytes).map_err(io::Error::from)
+    }
+
+    #[partial]
+    #[unconfined]
+    fn poll_flush(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.flush(context).map_err(io::Error::from)
+    }
+
+    #[partial]
+    #[unconfined]
+    fn poll_close(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>> {
+        self.close(context).map_err(io::Error::from)
+    }
+}

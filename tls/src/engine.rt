@@ -1,0 +1,77 @@
+//! The library that does the TLS, as `engine/engine.rs` offers it.
+//!
+//! Each import here is an axiom of a program's verdict. They say no more than that a call doesn't panic. A count that
+//! comes back is checked where it is used, so no proof trusts one.
+
+#[rust_path = "rattle_tls_engine"]
+unsafe extern "Rust" {
+    pub(crate) type Config: Drop + Send + Sync;
+    pub(crate) type Session: Drop + Send;
+
+    #[never_panics]
+    #[rust_name = "Config::server"]
+    pub(crate) safe fn server_config(
+        chain: &[u8],
+        key: &[u8],
+        client_roots: &[u8],
+        optional: bool,
+        lists: &[u8],
+        alpn: &[u8],
+    ) -> Config;
+
+    #[never_panics]
+    #[rust_name = "Config::client"]
+    pub(crate) safe fn client_config(trusted: &[u8], chain: &[u8], key: &[u8], alpn: &[u8]) -> Config;
+
+    #[never_panics]
+    #[rust_name = "Config::problem"]
+    pub(crate) safe fn config_problem(config: &Config) -> &str;
+
+    #[never_panics]
+    #[rust_name = "Session::new"]
+    pub(crate) safe fn session(config: &Config, name: &str) -> Session;
+
+    #[never_panics]
+    #[rust_name = "Session::give"]
+    pub(crate) safe fn give(session: &mut Session, bytes: &[u8]) -> usize;
+
+    #[never_panics]
+    #[rust_name = "Session::take"]
+    pub(crate) safe fn take(session: &mut Session, out: &mut [u8]) -> usize;
+
+    #[never_panics]
+    #[rust_name = "Session::read"]
+    pub(crate) safe fn read(session: &mut Session, out: &mut [u8]) -> usize;
+
+    #[never_panics]
+    #[rust_name = "Session::write"]
+    pub(crate) safe fn write(session: &mut Session, bytes: &[u8]) -> usize;
+
+    #[never_panics]
+    #[rust_name = "Session::close"]
+    pub(crate) safe fn close(session: &mut Session);
+
+    #[never_panics]
+    #[rust_name = "Session::status"]
+    pub(crate) safe fn status(session: &mut Session) -> u8;
+
+    #[never_panics]
+    #[rust_name = "Session::problem"]
+    pub(crate) safe fn problem(session: &mut Session, out: &mut [u8]) -> usize;
+
+    #[never_panics]
+    #[rust_name = "Session::protocol"]
+    pub(crate) safe fn protocol(session: &Session, out: &mut [u8]) -> usize;
+
+    #[never_panics]
+    #[rust_name = "Session::certificate_length"]
+    pub(crate) safe fn certificate_length(session: &Session, place: usize) -> usize;
+
+    #[never_panics]
+    #[rust_name = "Session::copy_certificate"]
+    pub(crate) safe fn copy_certificate(session: &Session, place: usize, out: &mut [u8]) -> usize;
+}
+
+pub(crate) const SHAKING: u8 = 0;
+pub(crate) const OPEN: u8 = 1;
+pub(crate) const ENDED: u8 = 2;

@@ -36,5 +36,9 @@ crate.spec(
     package = "rustls",
     version = "=0.23.49",
 )
+crate.spec(
+    package = "rustls-native-certs",
+    version = "0.8",
+)
 crate.from_specs(name = "crates")
 use_repo(crate, "crates")

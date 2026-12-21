@@ -1,0 +1,20 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+load("@rules_rust//rust:defs.bzl", "rust_library")
+
+rust_library(
+    name = "engine",
+    srcs = ["engine/engine.rs"],
+    crate_name = "rattle_tls_engine",
+    edition = "2024",
+    deps = [
+        "@crates//:rustls",
+        "@crates//:rustls-native-certs",
+    ],
+)
+
+rattle_library(
+    name = "rattle_tls",
+    rust_deps = [":engine"],
+    visibility = ["//visibility:public"],
+    deps = ["@rattle//library/std"],
+)

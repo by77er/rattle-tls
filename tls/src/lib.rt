@@ -1,0 +1,15 @@
+//! TLS 1.3 for a byte stream, server and client, with client certificates if they are wanted.
+//!
+//! rustls does the TLS and AWS-LC the cryptography. This library gives them the peer's bytes and hands on what they
+//! say. What it assumes of them is in `engine.rt`, and what it proves is in the contracts of `stream.rt`.
+
+#![targets("x86_64-linux")]
+
+mod engine;
+pub mod settings;
+pub mod stream;
+pub mod transport;
+
+pub use settings::{Acceptor, Clients, Connector};
+pub use stream::{Error, Phase, TlsStream};
+pub use transport::Transport;

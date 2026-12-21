@@ -1,0 +1,23 @@
+//! What carries the encrypted bytes, and what [`TlsStream`](crate::TlsStream) is itself.
+
+use std::io;
+use std::task::{Context, Poll};
+
+/// Something to read bytes from and write them to, such as a TCP socket.
+///
+/// The first two methods are `rattle_h2::Transport`'s, and the others have been agreed on with that library.
+pub trait Transport {
+    /// Reads at least one byte, or none at the end.
+    fn poll_read(&mut self, context: &mut Context<'_>, buffer: &mut [u8]) -> Poll<io::Result<usize>>
+        ensures { (count : ℕ) → result ≡ Ready (Ok count) → count ≤ length buffer.new };
+
+    /// Takes some of the bytes, which may wait here until a flush.
+    fn poll_write(&mut self, context: &mut Context<'_>, bytes: &[u8]) -> Poll<io::Result<usize>>
+        ensures { (count : ℕ) → result ≡ Ready (Ok count) → count ≤ length bytes.now };
+
+    /// Sends all that was taken.
+    fn poll_flush(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>>;
+
+    /// Sends all that was taken, and then tells the peer that nothing more will come. Reading can go on.
+    fn poll_close(&mut self, context: &mut Context<'_>) -> Poll<io::Result<()>>;
+}

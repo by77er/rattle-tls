@@ -1,0 +1,40 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.rattle_tls.crate.given use
+    stream-impl-TlsStream-T-meet-given, stream-impl-TlsStream-T-poll_shake-given, stream-impl-TlsStream-T-push-given
+from Rattle.rattle_tls.crate.contracts use
+    stream-impl-TlsStream-T-meet-contract, stream-impl-TlsStream-T-poll_shake-contract,
+    stream-impl-TlsStream-T-push-contract
+from Rattle.std.contracts use string-String-read-Hidden
+from Rattle.rattle_tls.types use Open, Shaking
+from RattleGenerated.Prelude use ℕ, ◌<◌, ◌≡◌, ◌≤◌
+from native.List use length
+
+abbrev pub stream-impl-TlsStream-T-push {𝓁}
+    : ⦃text : string-String-read-Hidden {𝓁}⦄ → (generics : (stream-impl-TlsStream-T-push-contract {𝓁}).Generics) → stream-impl-TlsStream-T-push-given {𝓁, _} generics
+stream-impl-TlsStream-T-push generics = record {
+  loop-self = λ now.
+      let it = now.self.old in
+      (it.phase ≡ now.args.self.old.phase)
+      × (it.used ≤ it.filled) × (it.filled ≤ length it.input) × (it.sent ≤ it.ready) × (it.ready ≤ length it.output)
+      × (it.phase ≡ Shaking → (length it.protocol ≡ 0) × (length it.peer ≡ 0));
+}
+
+abbrev pub stream-impl-TlsStream-T-poll_shake {𝓁}
+    : ⦃text : string-String-read-Hidden {𝓁}⦄ → (generics : (stream-impl-TlsStream-T-poll_shake-contract {𝓁}).Generics) → stream-impl-TlsStream-T-poll_shake-given {𝓁, _} generics
+stream-impl-TlsStream-T-poll_shake generics = record {
+  loop-self = λ now.
+      let it = now.self.old in
+      (it.used ≤ it.filled) × (it.filled ≤ length it.input) × (it.sent ≤ it.ready) × (it.ready ≤ length it.output)
+      × (it.phase ≡ Shaking → (length it.protocol ≡ 0) × (length it.peer ≡ 0));
+}
+
+abbrev pub stream-impl-TlsStream-T-meet {𝓁}
+    : (generics : (stream-impl-TlsStream-T-meet-contract {𝓁}).Generics) → stream-impl-TlsStream-T-meet-given {𝓁, _} generics
+stream-impl-TlsStream-T-meet generics = record {
+  loop-place = λ now.
+      let it = now.self.old in
+      (it.phase ≡ Open) × (now.place ≤ 16)
+      × (it.used ≤ it.filled) × (it.filled ≤ length it.input) × (it.sent ≤ it.ready) × (it.ready ≤ length it.output);
+}
+
