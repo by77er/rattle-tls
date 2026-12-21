@@ -69,5 +69,11 @@ crate.spec(
     package = "rustls-native-certs",
     version = "0.8",
 )
-crate.from_specs(name = "crates")
+# A lockfile, so that another module can use this one (rules_rust can't pin across modules).
+# CARGO_BAZEL_REPIN=1 bazel build //tls:engine writes both again.
+crate.from_specs(
+    name = "crates",
+    cargo_lockfile = "//:Cargo.lock",
+    lockfile = "//:cargo-bazel-lock.json",
+)
 use_repo(crate, "crates")
