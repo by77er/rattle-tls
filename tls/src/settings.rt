@@ -21,6 +21,41 @@ pub enum Clients<'a> {
     Known { roots: &'a [u8], revoked: Option<&'a [u8]> },
 }
 
+/// A certificate for one name that clients ask for by SNI.
+#[derive(Clone, Copy)]
+pub struct Named<'a> {
+    /// A DNS name, which may differ in case from what a client asks for. The certificate must be for it.
+    pub name: &'a str,
+    pub chain: &'a [u8],
+    pub key: &'a [u8],
+}
+
+/// How the engine takes the named certificates: each name with one byte of length, and its chain and key with four.
+#[partial]
+fn names(named: &[Named<'_>]) -> Result<Vec<u8>, Error> {
+    let mut all = Vec::new();
+    for one in named {
+        let name = one.name.as_bytes();
+        if name.is_empty() || name.len() > 255 {
+            return Err(Error::Tls(String::from("a name is empty or too long")));
+        }
+        all.push(name.len() as u8);
+        all.extend_from_slice(name);
+        for part in [one.chain, one.key] {
+            let length = part.len();
+            if length > 0xFFFF_FFFF {
+                return Err(Error::Tls(String::from("a named certificate is too long")));
+            }
+            all.push(((length >> 24) & 0xFF) as u8);
+            all.push(((length >> 16) & 0xFF) as u8);
+            all.push(((length >> 8) & 0xFF) as u8);
+            all.push((length & 0xFF) as u8);
+            all.extend_from_slice(part);
+        }
+    }
+    Ok(all)
+}
+
 /// The names for ALPN on the wire (RFC 7301, 3.1). A name that is empty or longer than 255 bytes is left out.
 fn wire(protocols: &[&[u8]]) -> Vec<u8> {
     let mut all = Vec::new();
@@ -47,6 +82,19 @@ impl Acceptor {
     /// `chain` starts with the server's own certificate. `protocols` are for ALPN, with the best one first.
     #[partial]
     pub fn new(chain: &[u8], key: &[u8], clients: Clients<'_>, protocols: &[&[u8]]) -> Result<Acceptor, Error> {
+        Acceptor::with_names(chain, key, &[], clients, protocols)
+    }
+
+    /// Like [`Acceptor::new`], and a client that asks for one of `named` by SNI gets its certificate. Any other
+    /// client gets `chain`. Each is checked as `chain` is, and also that it is for its name.
+    #[partial]
+    pub fn with_names(
+        chain: &[u8],
+        key: &[u8],
+        named: &[Named<'_>],
+        clients: Clients<'_>,
+        protocols: &[&[u8]],
+    ) -> Result<Acceptor, Error> {
         let (roots, revoked, optional): (&[u8], Option<&[u8]>, bool) = match clients {
             Clients::Unknown => (&[], None, true),
             Clients::Asked { roots, revoked } => (roots, revoked, true),
@@ -63,7 +111,8 @@ impl Acceptor {
             Some(revoked) => revoked,
             None => &[],
         };
-        Ok(Acceptor(checked(engine::server_config(chain, key, roots, optional, revoked, &wire(protocols)))?))
+        let names = names(named)?;
+        Ok(Acceptor(checked(engine::server_config(chain, key, &names, roots, optional, revoked, &wire(protocols)))?))
     }
 
     /// Does the handshake with a client that has just connected.

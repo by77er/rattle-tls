@@ -4,7 +4,8 @@
 //!
 //! With `CLIENT_ROOTS`, each client needs a certificate, and each answer tells how long that is.
 //!
-//! `HANDSHAKE_MS`, `IDLE_MS` and `CONNECTIONS` in the environment change its limits.
+//! `HANDSHAKE_MS`, `IDLE_MS` and `CONNECTIONS` in the environment change its limits. `NAMES` holds certificates for
+//! names that clients ask for by SNI, each as `NAME:CHAIN:KEY`, with spaces between them.
 
 #![targets("x86_64-linux")]
 
@@ -12,7 +13,7 @@ use rattle_async::net::TcpStream;
 use rattle_async::time::timeout;
 use rattle_async::{Handle, Runtime};
 use rattle_h2::{Body, Field, Request, Reset, Response, Server};
-use rattle_tls::{Acceptor, Alarm, Clients, Clock, Limited, TlsStream, Transport};
+use rattle_tls::{Acceptor, Alarm, Clients, Clock, Limited, Named, TlsStream, Transport};
 use std::boxed::Box;
 use std::future::poll_fn;
 use std::net::{Ipv4Addr, Shutdown, SocketAddr};
@@ -231,7 +232,18 @@ fn main() {
         idle: Duration::from_millis(setting("IDLE_MS", 120_000)),
         connections: setting("CONNECTIONS", 1000) as usize,
     };
-    let acceptor = match Acceptor::new(&chain, &key, clients, &[b"h2", b"http/1.1"]) {
+    let text = env::var("NAMES").unwrap_or_default();
+    let mut files: Vec<(String, Vec<u8>, Vec<u8>)> = Vec::new();
+    for one in text.split_whitespace() {
+        let parts: Vec<&str> = one.split(':').collect();
+        if parts.len() != 3 {
+            println!("bad settings: NAMES takes NAME:CHAIN:KEY");
+            return;
+        }
+        files.push((String::from(parts[0]), fs::read(parts[1]).unwrap(), fs::read(parts[2]).unwrap()));
+    }
+    let named: Vec<Named<'_>> = files.iter().map(|(name, chain, key)| Named { name, chain, key }).collect();
+    let acceptor = match Acceptor::with_names(&chain, &key, &named, clients, &[b"h2", b"http/1.1"]) {
         Ok(acceptor) => Arc::new(acceptor),
         Err(error) => {
             println!("bad settings: {error:?}");

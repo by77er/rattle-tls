@@ -8,7 +8,8 @@ use rustls::client::WebPkiServerVerifier;
 use rustls::crypto::{CryptoProvider, aws_lc_rs};
 use rustls::pki_types::pem::{self, PemObject};
 use rustls::pki_types::{CertificateDer, CertificateRevocationListDer, PrivateKeyDer, ServerName};
-use rustls::server::WebPkiClientVerifier;
+use rustls::server::{ClientHello, ResolvesServerCert, ResolvesServerCertUsingSni, WebPkiClientVerifier};
+use rustls::sign::CertifiedKey;
 use rustls::{ClientConfig, ClientConnection, Connection, RootCertStore, ServerConfig, ServerConnection};
 use std::io::{Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -112,11 +113,64 @@ fn protocols(mut wire: &[u8]) -> Result<Vec<Vec<u8>>, Reason> {
     Ok(all)
 }
 
+/// Certificates by the name that a client asks for (SNI), and one for any other name or none.
+#[derive(Debug)]
+struct ByName {
+    named: ResolvesServerCertUsingSni,
+    other: Arc<CertifiedKey>,
+}
+
+impl ResolvesServerCert for ByName {
+    fn resolve(&self, hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+        Some(self.named.resolve(hello).unwrap_or_else(|| self.other.clone()))
+    }
+}
+
+fn certified(chain: &[u8], key: &[u8]) -> Result<CertifiedKey, Reason> {
+    Ok(CertifiedKey::from_der(certificates(chain)?, private_key(key)?, &provider())?)
+}
+
+/// A length of `size` bytes, most significant first, and then that many bytes.
+fn field(wire: &[u8], size: usize) -> Result<(&[u8], &[u8]), Reason> {
+    let (length, rest) = wire.split_at_checked(size).ok_or("a named certificate is cut short")?;
+    let length = length.iter().fold(0usize, |all, &byte| all << 8 | usize::from(byte));
+    Ok(rest.split_at_checked(length).ok_or("a named certificate is cut short")?)
+}
+
+/// Each is a name, with one byte of length, and its chain and key, each with four.
+fn named(mut wire: &[u8]) -> Result<ResolvesServerCertUsingSni, Reason> {
+    let mut all = ResolvesServerCertUsingSni::new();
+    let mut names: Vec<String> = Vec::new();
+    while !wire.is_empty() {
+        let (name, rest) = field(wire, 1)?;
+        let (chain, rest) = field(rest, 4)?;
+        let (key, rest) = field(rest, 4)?;
+        wire = rest;
+        let name = std::str::from_utf8(name).map_err(|_| "a name is not a DNS name")?.to_ascii_lowercase();
+        if names.contains(&name) {
+            return Err("two certificates have the same name".into());
+        }
+        // This also checks that the certificate is for the name, and that the name is a DNS name.
+        all.add(&name, certified(chain, key)?).map_err(|_| "a named certificate is not for its name")?;
+        names.push(name);
+    }
+    Ok(all)
+}
+
 impl Config {
     /// A server. With `client_roots`, it asks each client for a certificate that ends in one of them, and without
     /// `optional` it refuses clients that have none. `lists` are certificate revocation lists, at most one of each authority, or
-    /// nothing for no such check. All are PEM but `alpn`.
-    pub fn server(chain: &[u8], key: &[u8], client_roots: &[u8], optional: bool, lists: &[u8], alpn: &[u8]) -> Config {
+    /// nothing for no such check. `names` are certificates for the names that clients ask for, and `chain` is for any other.
+    /// All are PEM but `alpn` and `names`.
+    pub fn server(
+        chain: &[u8],
+        key: &[u8],
+        names: &[u8],
+        client_roots: &[u8],
+        optional: bool,
+        lists: &[u8],
+        alpn: &[u8],
+    ) -> Config {
         let kind = caught(|| {
             let builder = ServerConfig::builder_with_provider(provider())
                 .with_protocol_versions(&[&rustls::version::TLS13])?;
@@ -133,7 +187,8 @@ impl Config {
                 let verifier = if optional { verifier.allow_unauthenticated() } else { verifier };
                 builder.with_client_cert_verifier(verifier.build()?)
             };
-            let mut config = builder.with_single_cert(certificates(chain)?, private_key(key)?)?;
+            let other = Arc::new(certified(chain, key)?);
+            let mut config = builder.with_cert_resolver(Arc::new(ByName { named: named(names)?, other }));
             config.alpn_protocols = protocols(alpn)?;
             // There is no resumption, so each connection checks its certificates anew.
             config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});

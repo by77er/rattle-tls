@@ -26,6 +26,7 @@ A program that uses it names it in its `rattle_binary`: `axioms = ["rattle_tls"]
 
 - **`Acceptor` and `Connector`** hold the settings: certificates and keys as PEM text, the roots to trust, and the names
   for ALPN. A server can also ask for client certificates (`Clients::Known` or `Clients::Asked`), with revocation lists.
+  `Acceptor::with_names` also takes certificates for names that clients ask for by SNI; other clients get the default.
 - **`TlsStream<T>`** is a `Transport` (from `rattle-transport`, as in our HTTP/2) over another `Transport`. `protocol()` tells what ALPN chose, and `peer()` gives the
   other side's own certificate.
 - **Limits of time are the caller's**, since the library knows no runtime. `examples/server` has all three:

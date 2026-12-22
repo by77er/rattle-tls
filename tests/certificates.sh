@@ -13,6 +13,7 @@ issue() { # name, authority, purpose, more extensions, more options
     openssl x509 -req -in $1.csr -CA $2.pem -CAkey $2.key -sha384 -extfile $1.ext -out $1.pem ${5:--days 30} 2>/dev/null
 }
 issue localhost servers serverAuth subjectAltName=DNS:localhost
+issue tiles.example servers serverAuth subjectAltName=DNS:tiles.example
 issue alice clients clientAuth
 issue mallory clients clientAuth
 issue stranger strangers clientAuth

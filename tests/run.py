@@ -29,6 +29,15 @@ def run(*command, **more):
 def curl(port, path="/", *more, **others):
     return run("curl", "-sS", "--max-time", 20, "--cacert", here / "servers.pem", *more, f"https://localhost:{port}{path}", **others)
 
+def named(name, chain="tiles.example", key="tiles.example"):
+    return f"{name}:{here / chain}.pem:{here / key}.key"
+
+def shown(port, *name):
+    """Which certificate the server shows for this SNI, or for none."""
+    sni = ("-servername", *name) if name else ("-noservername",)
+    text = run("openssl", "s_client", "-connect", f"127.0.0.1:{port}", *sni, "-CAfile", here / "servers.pem", input=b"")
+    return text.replace(" ", "")
+
 def by(name): return ("--cert", here / f"{name}.pem", "--key", here / f"{name}.key")
 
 def ours(port, name="localhost", roots="servers", *more):
@@ -73,9 +82,9 @@ def flipping(port, to, places):
             for it in ((a, b, None), (b, a, place)): threading.Thread(target=pump, args=it, daemon=True).start()
     threading.Thread(target=talk, daemon=True).start()
 
-def settings(key="localhost.key", *more):
+def settings(key="localhost.key", *more, **environment):
     """What the server says of settings that it must not take."""
-    try: return run(server, 18599, here / "localhost.pem", here / key, *(here / it for it in more))
+    try: return run(server, 18599, here / "localhost.pem", here / key, *(here / it for it in more), env=os.environ | environment)
     except subprocess.TimeoutExpired: return "it runs"
 
 def ends(port, data, most):
@@ -90,7 +99,7 @@ def ends(port, data, most):
         return f"ended after {time.time() - begin:.1f} s"
 
 servers = [
-    start(OPEN), start(KNOWN, here / "clients.pem", here / "revoked.pem"),
+    start(OPEN, NAMES=named("Tiles.Example")), start(KNOWN, here / "clients.pem", here / "revoked.pem"),
     start(SHORT, HANDSHAKE_MS="1500", IDLE_MS="700"), start(OLD, here / "clients.pem", here / "old.crl"),
     start(FEW, CONNECTIONS="3"),
 ]
@@ -151,6 +160,18 @@ try:
     (here / "empty").write_bytes(b""); (here / "twice.crl").write_bytes((here / "clients.crl").read_bytes() * 2)
     for name in ("revoked.der", "empty", "twice.crl", "clients.pem"):
         check(f"a revocation file that is refused: {name}", settings("localhost.key", "clients.pem", name), "bad settings", "revocation list")
+    for sni in ("tiles.example", "TILES.example"):
+        check(f"SNI {sni} gets its own certificate", shown(OPEN, sni), "subject=CN=tiles.example", "Verifyreturncode:0")
+    for sni in ("localhost", "other.example"):
+        check(f"SNI {sni} gets the default", shown(OPEN, sni), "subject=CN=localhost", refused=["CN=tiles"])
+    check("no SNI gets the default", shown(OPEN), "subject=CN=localhost", refused=["CN=tiles"])
+    check("HTTP/2 with the named certificate", run("curl", "-sS", "--cacert", here / "servers.pem", "--resolve", f"tiles.example:{OPEN}:127.0.0.1", f"https://tiles.example:{OPEN}/"), "HTTP/2 over TLS")
+    for name, names in (("a key of another certificate", named("tiles.example", key="localhost")),
+                        ("a certificate for another name", named("maps.example")),
+                        ("a name that isn't one", named("tiles..example")),
+                        ("one name twice", named("tiles.example") + " " + named("TILES.example")),
+                        ("a missing part", "tiles.example")):
+        check(f"a named certificate that is refused: {name}", settings(NAMES=names), "bad settings")
     check("an old revocation list lets nobody in", curl(OLD, "/", *by("alice")), "curl: (", refused=["Hello"])
 
     # A handshake message that claims to be as long as one may be, a record that never ends, and nothing at all.

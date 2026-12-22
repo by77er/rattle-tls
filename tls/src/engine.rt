@@ -16,6 +16,7 @@ unsafe extern "Rust" {
     pub(crate) safe fn server_config(
         chain: &[u8],
         key: &[u8],
+        names: &[u8],
         client_roots: &[u8],
         optional: bool,
         lists: &[u8],
