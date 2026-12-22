@@ -1,6 +1,6 @@
 """rattle-tls: TLS for programs in Rattle, by rustls."""
 
-module(name = "rattle_tls")
+module(name = "rattle_tls", version = "0.1.0")
 
 bazel_dep(name = "rattle")
 local_path_override(
@@ -10,26 +10,26 @@ local_path_override(
 
 # `Transport`, which HTTP/2 shares with this library. To build against a checkout of it, or of the two below, put
 # `common --override_module=rattle_transport=/path/to/rattle-transport` in the gitignored `user.bazelrc`.
-bazel_dep(name = "rattle_transport")
+bazel_dep(name = "rattle_transport", version = "0.1.0")
 git_override(
     module_name = "rattle_transport",
     remote = "https://github.com/by77er/rattle-transport.git",
-    commit = "defe5589d9ad3d44cb751a6d877e367ecaa6b927",
+    commit = "ae14c39e2d4f3d3bde0e6ab04fcce929b25b9eb4",  # v0.1.0
 )
 
 # Only for `examples/`: our HTTP/2 and the runtime. The library itself needs neither, nor do its users.
-bazel_dep(name = "rattle_async", dev_dependency = True)
+bazel_dep(name = "rattle_async", version = "0.1.0", dev_dependency = True)
 git_override(
     module_name = "rattle_async",
     remote = "https://github.com/by77er/rattle-async.git",
-    commit = "54d335cb3a2d9f800b63e2118ae0c87ec5676227",
+    commit = "bfcc4d7996ac7172c4ad74274b31e0018e0dab51",  # v0.1.0
 )
 
-bazel_dep(name = "rattle_h2", dev_dependency = True)
+bazel_dep(name = "rattle_h2", version = "0.1.0", dev_dependency = True)
 git_override(
     module_name = "rattle_h2",
     remote = "https://github.com/by77er/rattle-h2.git",
-    commit = "2c1f64fc6108349fc29c178169a1a95db1b8d553",
+    commit = "7150e3eba610913a4cbff84553b7bdb83252307d",  # v0.1.0
 )
 
 bazel_dep(name = "rules_rust", version = "0.74.0")

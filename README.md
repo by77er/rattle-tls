@@ -75,6 +75,15 @@ Firefox, Java 27 and NSS's tools from a folder that its first lines describe.
 `experiments/` asked how hard our own cryptography would be: `field`, `p384` and `chacha` are proved, `foreign`, `bench` and
 `timing` measure. Nothing uses them.
 
+## Versioning
+
+Releases follow [semantic versioning](https://semver.org): the version is in `MODULE.bazel`, and each release has a tag
+`vX.Y.Z` and a GitHub release. While the version is 0.x, a minor release (0.1 → 0.2) may break what uses it, and a patch
+release (0.1.0 → 0.1.1) only fixes. The public API is the public items of `@rattle_tls//tls:rattle_tls`, the contracts
+on those items, and the labels of those targets. A contract that asks more of its caller, or promises less, is a
+breaking change. Examples, tests and tools may change in any release. `experiments/` is not part of it, nor is the Rust
+crate `engine` inside `//tls`.
+
 ## Licence
 
 Apache-2.0, as Rattle. A program built with this library also contains rustls, rustls-webpki and rustls-native-certs
