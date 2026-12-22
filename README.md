@@ -8,6 +8,8 @@ Anthropic. Rattle itself is a research preview. An AI has reviewed `tls/engine/e
 what it found is fixed, but no person has reviewed anything here. Why it is built this way, and what was checked, is in
 [RESEARCH.md](RESEARCH.md).
 
+**Documentation:** [`rattle_tls`](https://by77er.github.io/rattle-doc/rattle_tls/0.1.0/rattle_tls/), made by [rattle-doc](https://github.com/by77er/rattle-doc): each item's contract and whether it is proved.
+
 ```rust
 use rattle_tls::{Acceptor, Clients, Connector};
 
