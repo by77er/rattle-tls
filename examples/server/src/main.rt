@@ -10,7 +10,6 @@
 #![targets("x86_64-linux")]
 
 use rattle_async::net::TcpStream;
-use rattle_async::time::timeout;
 use rattle_async::{Handle, Runtime};
 use rattle_h2::{Body, Field, Request, Reset, Response, Server};
 use rattle_tls::{Acceptor, Alarm, Clients, Clock, Limited, Named, TlsStream, Transport};
@@ -163,9 +162,13 @@ async fn answer_old(mut stream: Stream) -> Result<(), rattle_tls::Error> {
 #[partial]
 #[unconfined]
 async fn talk(handle: Handle, acceptor: Arc<Acceptor>, limits: Limits, _place: Place, stream: TcpStream) {
+    // Frames are small, and Linux would hold some back until the peer has confirmed the ones before.
+    if stream.get().set_nodelay(true).is_err() {
+        return;
+    }
     let ticks = Ticks { handle: handle.clone(), begun: Instant::now() };
     let below = Limited::new(Socket(stream), limits.idle, ticks);
-    let stream = match timeout(&handle, limits.handshake, acceptor.accept(below)).await {
+    let stream = match handle.timeout(limits.handshake, acceptor.accept(below)).await {
         Ok(Ok(stream)) => stream,
         Err(_) => {
             println!("no handshake in time");
