@@ -1,0 +1,173 @@
+//! What an X.509 certificate (RFC 5280) says of its owner, as far as SPIFFE asks.
+
+ghost { from Rattle.rattle_spiffe.specs.Der use HasUri, Holds, IsBody, IsExtension, IsSigned, Names, NotAuthority, SignsNothing, found, is_kind, is_standard };
+
+use crate::der::{item, tagged, whole};
+
+const INTEGER: u8 = 2;
+const BITS: u8 = 3;
+const OCTETS: u8 = 4;
+const OBJECT: u8 = 6;
+const SEQUENCE: u8 = 48;
+const URI: u8 = 134;
+
+// The extensions 2.5.29.x of RFC 5280, 4.2.1.
+const KEY_USAGE: u8 = 15;
+const OTHER_NAMES: u8 = 17;
+const BASIC_CONSTRAINTS: u8 = 19;
+
+/// What the authority signed (`TBSCertificate` in RFC 5280, 4.1).
+#[total]
+fn signed(certificate: &[u8]) -> Option<&[u8]>
+    ensures { elim result [ Some body ↦ IsSigned certificate.now body.now | None ↦ ⊤ ] }
+{
+    let all = whole(certificate, SEQUENCE)?;
+    let (body, rest) = tagged(all, SEQUENCE)?;
+    let (_algorithm, rest) = tagged(rest, SEQUENCE)?;
+    let _signature = whole(rest, BITS)?;
+    Some(body)
+}
+
+/// The extensions of a certificate of version 3, one after the other.
+///
+/// The two unique IDs that came before extensions aren't supported, as in rustls.
+#[total]
+fn extensions(body: &[u8]) -> Option<&[u8]>
+    ensures { elim result [ Some list ↦ IsBody body.now list.now | None ↦ ⊤ ] }
+{
+    let (version, rest) = tagged(body, 160)?;
+    let &[INTEGER, 1, 2] = version else {
+        return None;
+    };
+    let (_serial, rest) = tagged(rest, INTEGER)?;
+    let (_algorithm, rest) = tagged(rest, SEQUENCE)?;
+    let (_issuer, rest) = tagged(rest, SEQUENCE)?;
+    let (_validity, rest) = tagged(rest, SEQUENCE)?;
+    let (_subject, rest) = tagged(rest, SEQUENCE)?;
+    let (_key, rest) = tagged(rest, SEQUENCE)?;
+    let all = whole(rest, 163)?;
+    let list = whole(all, SEQUENCE)?;
+    Some(list)
+}
+
+/// Takes the first of the extensions: what it is of, its value, and those after it.
+#[total]
+fn extension(list: &[u8]) -> Option<(&[u8], &[u8], &[u8])>
+    ensures { elim result [ Some it ↦ IsExtension it.0.now it.1.now it.2.now list.now | None ↦ ⊤ ] }
+{
+    let (body, others) = tagged(list, SEQUENCE)?;
+    let (id, rest) = tagged(body, OBJECT)?;
+    if let &[1, 1, 255, ref rest @ ..] = rest {
+        let value = whole(rest, OCTETS)?;
+        return Some((id, value, others));
+    }
+    let value = whole(rest, OCTETS)?;
+    Some((id, value, others))
+}
+
+/// Whether this is the ID 2.5.29.`number`, where RFC 5280 has its own extensions.
+#[total]
+fn is_standard(id: &[u8], number: u8) -> bool
+    ensures { result ≡ is_standard number id.now }
+{
+    if let &[85, 29, last] = id { last == number } else { false }
+}
+
+/// The value of the extension 2.5.29.`number`, or `Some(None)` if there is none.
+///
+/// It gives `None` if there are two, or if these aren't extensions.
+#[total]
+fn only(list: &[u8], number: u8) -> Option<Option<&[u8]>>
+    ensures { elim result [ Some value ↦ Holds number list.now value | None ↦ ⊤ ] }
+{
+    let mut value = None;
+    let mut rest = list;
+    while !rest.is_empty() {
+        let (id, here, others) = extension(rest)?;
+        if is_standard(id, number) {
+            if value.is_some() {
+                return None;
+            }
+            value = Some(here);
+        }
+        rest = others;
+    }
+    Some(value)
+}
+
+/// Whether names of this tag exist (`GeneralName` in RFC 5280, 4.2.1.6).
+#[total]
+fn is_kind(tag: u8) -> bool
+    ensures { result ≡ is_kind tag }
+{
+    matches!(tag, 160 | 129 | 130 | 163 | 164 | 165 | 134 | 135 | 136)
+}
+
+/// The only URI of a certificate's names (`GeneralNames` in RFC 5280, 4.2.1.6). It gives `None` if there are more.
+#[total]
+fn uri(names: &[u8]) -> Option<&[u8]>
+    ensures { elim result [ Some text ↦ HasUri names.now text.now | None ↦ ⊤ ] }
+{
+    let mut uri = None;
+    let mut rest = names;
+    while !rest.is_empty() {
+        let (tag, body, others) = item(rest)?;
+        if !is_kind(tag) {
+            return None;
+        }
+        if tag == URI {
+            if uri.is_some() {
+                return None;
+            }
+            uri = Some(body);
+        }
+        rest = others;
+    }
+    let text = uri?;
+    Some(text)
+}
+
+/// Whether the basic constraints say that this isn't an authority. Some write the FALSE that DER leaves out.
+#[total]
+fn is_leaf(constraints: Option<&[u8]>) -> bool
+    ensures { result ≡ true → NotAuthority (found constraints) }
+{
+    match constraints {
+        None => true,
+        Some(&[48, 0] | &[48, 3, 1, 1, 0]) => true,
+        Some(_) => false,
+    }
+}
+
+/// Whether the key usage leaves out `keyCertSign` and `cRLSign`, which are the bits 5 and 6 from the left.
+#[total]
+fn signs_nothing(usage: Option<&[u8]>) -> bool
+    ensures { result ≡ true → SignsNothing (found usage) }
+{
+    let Some(usage) = usage else {
+        return true;
+    };
+    let Some(bits) = whole(usage, BITS) else {
+        return false;
+    };
+    if let &[_, first, ..] = bits { first / 2 % 4 == 0 } else { false }
+}
+
+/// The only URI that a certificate names, if the certificate may stand for a workload (X.509-SVID, 5.2).
+#[total]
+pub(crate) fn name(certificate: &[u8]) -> Option<&[u8]>
+    ensures { elim result [ Some text ↦ Names certificate.now text.now | None ↦ ⊤ ] }
+{
+    let body = signed(certificate)?;
+    let list = extensions(body)?;
+    let constraints = only(list, BASIC_CONSTRAINTS)?;
+    let usage = only(list, KEY_USAGE)?;
+    if !is_leaf(constraints) || !signs_nothing(usage) {
+        return None;
+    }
+    let others = only(list, OTHER_NAMES)?;
+    let others = others?;
+    let names = whole(others, SEQUENCE)?;
+    let text = uri(names)?;
+    Some(text)
+}

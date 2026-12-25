@@ -1,0 +1,116 @@
+-- The parts of X.690 (DER) and RFC 5280 (certificates) that an X.509-SVID needs, as the bytes that they are written in.
+from RattleGenerated.Prelude use Bool, List, None, Option, Some, [], cond, eqb, false, length, ltb, true, ℕ, ◌%◌, ◌&&◌, ◌*◌, ◌++◌, ◌/◌, ◌<◌, ◌∷◌, ◌≡◌, ◌||◌, ◌⊎◌
+from RattleOwnership.References use RefValue
+from std.List use map
+
+abbrev pub joined : List (List ℕ) → List ℕ
+joined [] = []
+joined (it ∷ rest) = it ++ joined rest
+
+-- A length in the shortest way (X.690, 10.1), for all that is below 65536.
+abbrev pub octets : ℕ → List ℕ
+octets n = cond (ltb n 128) [ n ] (cond (ltb n 256) [ 129, n ] [ 130, n / 256, n % 256 ])
+
+-- An item of DER, by its tag and what is in it.
+abbrev pub written : ℕ → List ℕ → List ℕ
+written tag body = tag ∷ octets (length body) ++ body
+
+-- `bytes` start with an item, and then comes `rest`.
+abbrev pub IsItem : ℕ → List ℕ → List ℕ → List ℕ → Type 0
+IsItem tag body rest bytes = (bytes ≡ written tag body ++ rest) × (length body < 65536)
+
+-- One extension of a certificate (RFC 5280, 4.1): what it is of, whether it is critical, and its value.
+pub record Extension : Type 0 where
+  pub id : List ℕ
+  pub critical : Bool
+  pub value : List ℕ
+
+-- A `critical` that is false is left out, since that is its default (X.690, 11.5).
+abbrev pub extension : Extension → List ℕ
+extension it = written 48 (joined [ written 6 it.id, cond it.critical [ 1, 1, 255 ] [], written 4 it.value ])
+
+-- One name of many (`GeneralName` in RFC 5280, 4.2.1.6), by its tag and its bytes.
+pub record Name : Type 0 where
+  pub tag : ℕ
+  pub body : List ℕ
+
+abbrev pub name : Name → List ℕ
+name it = written it.tag it.body
+
+-- `list` starts with an extension, and then come `others`.
+abbrev pub IsExtension : List ℕ → List ℕ → List ℕ → List ℕ → Type 0
+IsExtension its value others list =
+  (critical : Bool) × (list ≡ extension (record { id = its; critical = critical; value = value }) ++ others)
+
+-- `certificate` is an authority's signature of `body` (RFC 5280, 4.1).
+abbrev pub IsSigned : List ℕ → List ℕ → Type 0
+IsSigned certificate body =
+  (algorithm : List ℕ) × (signature : List ℕ)
+  × (certificate ≡ written 48 (joined [ written 48 body, written 48 algorithm, written 3 signature ]))
+
+-- `body` is of version 3 (`TBSCertificate` in RFC 5280, 4.1), and `list` is what its extensions are written as.
+abbrev pub IsBody : List ℕ → List ℕ → Type 0
+IsBody body list =
+  (serial : List ℕ) × (algorithm : List ℕ) × (issuer : List ℕ) × (validity : List ℕ) × (subject : List ℕ) × (key : List ℕ)
+  × (body ≡ joined [
+      written 160 [ 2, 1, 2 ], written 2 serial, written 48 algorithm, written 48 issuer, written 48 validity,
+      written 48 subject, written 48 key, written 163 (written 48 list) ])
+
+-- Whether this is the ID 2.5.29.`number`, where RFC 5280 has its own extensions.
+abbrev pub is_standard : ℕ → List ℕ → Bool
+is_standard number (a ∷ b ∷ c ∷ []) = eqb a 85 && eqb b 29 && eqb c number
+is_standard _ _ = false
+
+-- The values of all extensions 2.5.29.`number`.
+abbrev pub values : ℕ → List Extension → List (List ℕ)
+values _ [] = []
+values number (it ∷ rest) = cond (is_standard number it.id) [ it.value ] [] ++ values number rest
+
+-- What an `Option<&[u8]>` holds.
+abbrev pub found : Option (RefValue (List ℕ)) → List (List ℕ)
+found None = []
+found (Some it) = [ it.now ]
+
+abbrev pub Holds : ℕ → List ℕ → Option (RefValue (List ℕ)) → Type 0
+Holds number list value = (all : List Extension) × (list ≡ joined (map extension all)) × (values number all ≡ found value)
+
+-- The tags of the nine kinds of names (RFC 5280, 4.2.1.6). Four of them have parts, which adds 32.
+abbrev pub is_kind : ℕ → Bool
+is_kind tag =
+  eqb tag 160 || eqb tag 129 || eqb tag 130 || eqb tag 163 || eqb tag 164 || eqb tag 165 || eqb tag 134 || eqb tag 135 || eqb tag 136
+
+abbrev pub are_kinds : List Name → Bool
+are_kinds [] = true
+are_kinds (it ∷ rest) = is_kind it.tag && are_kinds rest
+
+-- The bodies of all names that are URIs, which have the tag 6 of their context (RFC 5280, 4.2.1.6).
+abbrev pub uris : List Name → List (List ℕ)
+uris [] = []
+uris (it ∷ rest) = cond (eqb it.tag 134) [ it.body ] [] ++ uris rest
+
+abbrev pub HasUri : List ℕ → List ℕ → Type 0
+HasUri list text = (all : List Name) × (list ≡ joined (map name all)) × (are_kinds all ≡ true) × (uris all ≡ [ text ])
+
+-- The basic constraints, if there are any, say that `cA` is false (RFC 5280, 4.2.1.9). DER leaves it out then.
+abbrev pub NotAuthority : List (List ℕ) → Type 0
+NotAuthority constraints =
+  (constraints ≡ []) ⊎ (constraints ≡ [ written 48 [] ]) ⊎ (constraints ≡ [ written 48 [ 1, 1, 0 ] ])
+
+-- The key usage, if there is any, has neither `keyCertSign` nor `cRLSign`, the bits 5 and 6 from the left (RFC 5280, 4.2.1.3).
+abbrev pub SignsNothing : List (List ℕ) → Type 0
+SignsNothing usage =
+  (usage ≡ []) ⊎ ((unused : ℕ) × (first : ℕ) × (rest : List ℕ) × (usage ≡ [ written 3 (unused ∷ first ∷ rest) ]) × (first / 2 % 4 ≡ 0))
+
+-- `certificate` is a certificate that may name a workload, and `text` is its only URI (X.509-SVID, 2 and 5.2).
+--
+-- This is about its bytes alone, and says nothing of who signed them.
+abbrev pub Names : List ℕ → List ℕ → Type 0
+Names certificate text =
+  (body : List ℕ) × (all : List Extension) × (names : List Name)
+  × IsSigned certificate body
+  × IsBody body (joined (map extension all))
+  × (values 17 all ≡ [ written 48 (joined (map name names)) ])
+  × (are_kinds names ≡ true)
+  × (uris names ≡ [ text ])
+  × NotAuthority (values 19 all)
+  × SignsNothing (values 15 all)

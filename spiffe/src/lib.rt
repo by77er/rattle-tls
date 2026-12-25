@@ -1,0 +1,24 @@
+//! SPIFFE IDs, and the X.509 certificates that carry them.
+
+#![targets("x86_64-linux")]
+
+mod certificate;
+mod der;
+mod id;
+
+pub use id::{Id, is_trust_domain};
+
+ghost { from Rattle.rattle_spiffe.specs.Der use Names };
+
+/// The ID in a workload's certificate (an X.509-SVID), which is DER.
+///
+/// It gives `None` unless the certificate has exactly one URI name, that is an ID, and nothing in the certificate says
+/// that it is an authority's (X.509-SVID, 5.2). **Nobody's signature is checked here**, so on its own this tells only
+/// what the certificate claims.
+#[total]
+pub fn named(certificate: &[u8]) -> Option<Id>
+    ensures { elim result [ Some id ↦ Names certificate.now id.text | None ↦ ⊤ ] }
+{
+    let text = certificate::name(certificate)?;
+    Id::new(text)
+}

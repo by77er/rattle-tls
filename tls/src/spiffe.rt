@@ -1,0 +1,187 @@
+//! Peers that are workloads, by the IDs in their certificates (SPIFFE's X.509-SVID).
+//!
+//! A certificate counts for a trust domain only if its chain ends in that domain's own roots. The ID is read from the
+//! certificate first, and so says which roots those are.
+
+ghost { from Rattle.rattle_spiffe.specs.Der use Names };
+ghost { from Rattle.rattle_tls.specs use AllowedBy, IsAsExpected, Knows };
+
+use crate::engine::{self, Roots, Session};
+use crate::stream::Error;
+use rattle_spiffe::Id;
+use std::string::String;
+use std::vec::Vec;
+
+/// A trust domain and the authorities that may speak for it, and for no other.
+#[derive(Clone, Copy)]
+pub struct TrustDomain<'a> {
+    /// Its name, such as `example.org`.
+    pub name: &'a str,
+    /// Its authorities' certificates, as PEM text.
+    pub roots: &'a [u8],
+}
+
+/// The domains with their roots, and the roots of all of them together as one PEM text.
+#[partial]
+pub(crate) fn known(domains: &[TrustDomain<'_>]) -> Result<(Vec<Domain>, Vec<u8>), Error> {
+    let mut all = Vec::new();
+    let mut roots = Vec::new();
+    if domains.is_empty() {
+        return Err(Error::Tls(String::from("there are no trust domains to check workloads by")));
+    }
+    for one in domains {
+        let domain = domain(one.name, one.roots)?;
+        if find(&all, domain.name.as_slice()).is_some() {
+            return Err(Error::Tls(String::from("two trust domains have the same name")));
+        }
+        all.push(domain);
+        roots.extend_from_slice(one.roots);
+        roots.push(b'\n');
+    }
+    Ok((all, roots))
+}
+
+#[partial]
+fn domain(name: &str, roots: &[u8]) -> Result<Domain, Error>
+    ensures { elim result [ Ok it ↦ it.name ≡ name.now | Err _ ↦ ⊤ ] }
+{
+    if !rattle_spiffe::is_trust_domain(name.as_bytes()) {
+        return Err(Error::Tls(String::from("a trust domain's name isn't one")));
+    }
+    let roots = engine::roots(roots);
+    let problem = engine::roots_problem(&roots);
+    if !problem.is_empty() {
+        return Err(Error::Tls(String::from(problem)));
+    }
+    Ok(Domain { name: name.as_bytes().to_vec(), roots })
+}
+
+/// Which workload a client wants to talk to.
+#[derive(Clone, Copy)]
+pub enum Expected<'a> {
+    /// The one with exactly this ID, such as `spiffe://example.org/billing/api`.
+    Exactly(&'a str),
+    /// Any one of this trust domain.
+    AnyOf(&'a str),
+}
+
+/// A trust domain with its roots as the library holds them.
+#[derive(Drop)]
+pub(crate) struct Domain {
+    name: Vec<u8>,
+    roots: Roots,
+}
+
+/// The library's word that the chain of the certificate `leaf` ends in the roots of `domain`. Only [`ask`] makes one.
+#[derive(Drop)]
+pub(crate) struct Vouched {
+    leaf: Vec<u8>,
+    domain: Vec<u8>,
+}
+
+/// A workload's identity, by a certificate that its own trust domain vouches for.
+#[derive(Drop)]
+pub(crate) struct Svid {
+    id: Id,
+    by: Vouched,
+    /// The ID is the certificate's only one, and those who vouch for that certificate are of the ID's own domain.
+    ghost linked: { Names by.leaf id.text × (by.domain ≡ id.domain) },
+}
+
+/// What a peer has to be.
+#[derive(Clone, Copy)]
+pub(crate) struct Rules<'a> {
+    domains: &'a [Domain],
+    expected: Option<Expected<'a>>,
+}
+
+impl<'a> Rules<'a> {
+    #[total]
+    pub(crate) fn new(domains: &'a Vec<Domain>, expected: Option<Expected<'a>>) -> Rules<'a>
+        ensures { (result.domains.now ≡ domains.now) × (result.expected ≡ expected) }
+    {
+        Rules { domains: domains.as_slice(), expected }
+    }
+}
+
+impl Svid {
+    #[total]
+    pub(crate) fn id(&self) -> &Id
+        ensures { result.now ≡ self.now.id }
+    {
+        &self.id
+    }
+}
+
+/// Asks the library whether the chain of `leaf`, which is the peer's certificate, ends in the roots of `domain`.
+#[total]
+fn ask(session: &Session, leaf: &[u8], domain: &Domain) -> Option<Vouched>
+    ensures { elim result [ Some it ↦ (it.leaf ≡ leaf.now) × (it.domain ≡ domain.now.name) | None ↦ ⊤ ] }
+{
+    if !engine::vouch(session, leaf, &domain.roots) {
+        return None;
+    }
+    Some(Vouched { leaf: leaf.to_vec(), domain: domain.name.clone() })
+}
+
+/// Finds a domain by its name.
+#[total]
+fn find<'a>(domains: &'a [Domain], name: &[u8]) -> Option<&'a Domain>
+    ensures { elim result [ Some it ↦ (it.now.name ≡ name.now) × Knows domains.now name.now | None ↦ ⊤ ] }
+{
+    let mut i = 0;
+    while i < domains.len() {
+        let domain = &domains[i];
+        if domain.name.as_slice() == name {
+            return Some(domain);
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Whether this is the workload that is expected.
+#[total]
+fn is_as_expected(expected: Option<Expected<'_>>, id: &Id) -> bool
+    ensures { result ≡ true → IsAsExpected expected id.now }
+{
+    match expected {
+        None => return true,
+        Some(Expected::Exactly(text)) => return id.as_str().as_bytes() == text.as_bytes(),
+        Some(Expected::AnyOf(name)) => return id.trust_domain().as_bytes() == name.as_bytes(),
+    }
+}
+
+/// Whether this ID is the one that is expected, and of a domain that is known.
+#[total]
+pub(crate) fn admits(rules: Rules<'_>, id: &Id) -> bool
+    ensures { result ≡ true → AllowedBy rules id.now }
+{
+    if !is_as_expected(rules.expected, id) {
+        return false;
+    }
+    match find(rules.domains, id.trust_domain().as_bytes()) {
+        Some(_domain) => return true,
+        None => return false,
+    }
+}
+
+/// Who the peer is, by its certificate `leaf`.
+#[total]
+pub(crate) fn identify(session: &Session, leaf: &[u8], rules: Rules<'_>) -> Result<Svid, &'static str>
+    ensures { elim result [ Ok it ↦ (it.by.leaf ≡ leaf.now) × AllowedBy rules it.id | Err _ ↦ ⊤ ] }
+{
+    let Some(id) = rattle_spiffe::named(leaf) else {
+        return Err("the peer's certificate isn't a workload's with one SPIFFE ID");
+    };
+    if !admits(rules, &id) {
+        return Err("the peer's SPIFFE ID isn't one that is expected here");
+    }
+    let Some(domain) = find(rules.domains, id.trust_domain().as_bytes()) else {
+        return Err("the peer's trust domain isn't known here");
+    };
+    let Some(by) = ask(session, leaf, domain) else {
+        return Err("the peer's certificate isn't from its own trust domain");
+    };
+    Ok(Svid { id, by })
+}

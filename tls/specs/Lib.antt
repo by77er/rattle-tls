@@ -1,0 +1,37 @@
+from native.List use get_elem?
+from Rattle.rattle_spiffe.types use id-Id as Id
+from Rattle.rattle_tls.types use AnyOf, Exactly, spiffe-Domain as Domain, spiffe-Expected as Expected, spiffe-Rules as Rules, spiffe-Svid as Svid
+from RattleGenerated.Prelude use List, None, Option, Some, ℕ, ⊤, ◌≡◌
+
+-- One of the domains has this name.
+abbrev pub Knows : List Domain → List ℕ → Type 0
+Knows domains name = (i : ℕ) × (it : Domain) × (get_elem? domains i ≡ Some it) × (it.name ≡ name)
+
+abbrev pub IsAsExpected : Option Expected → Id → Type 0
+IsAsExpected None _ = ⊤
+IsAsExpected (Some (Exactly text)) id = id.text ≡ text.now
+IsAsExpected (Some (AnyOf name)) id = id.domain ≡ name.now
+
+abbrev pub Allowed : List Domain → Option Expected → Id → Type 0
+Allowed domains expected id = Knows domains id.domain × IsAsExpected expected id
+
+abbrev pub AllowedBy : Rules → Id → Type 0
+AllowedBy rules id = Allowed rules.domains.now rules.expected id
+
+-- With rules there is a workload, which they allow. Without them there is none.
+abbrev pub Admitted : Option Rules → Option Svid → Type 0
+Admitted None None = ⊤
+Admitted None (Some _) = ⊥
+Admitted (Some _) None = ⊥
+Admitted (Some rules) (Some svid) = AllowedBy rules svid.id
+
+-- What a server's stream says of its client. If the server asks for workloads, there is one, of a domain that it knows.
+abbrev pub AcceptedBy : Option (List Domain) → Option Svid → Type 0
+AcceptedBy None svid = svid ≡ None
+AcceptedBy (Some domains) None = ⊥
+AcceptedBy (Some domains) (Some svid) = Knows domains svid.id.domain
+
+-- What a workload's stream says of the server: it is the one that was expected.
+abbrev pub ConnectedBy : List Domain → Expected → Option Svid → Type 0
+ConnectedBy _ _ None = ⊥
+ConnectedBy domains expected (Some svid) = Allowed domains (Some expected) svid.id

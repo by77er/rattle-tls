@@ -6,13 +6,16 @@
 //!
 //! `HANDSHAKE_MS`, `IDLE_MS` and `CONNECTIONS` in the environment change its limits. `NAMES` holds certificates for
 //! names that clients ask for by SNI, each as `NAME:CHAIN:KEY`, with spaces between them.
+//!
+//! With `WORKLOADS`, each client has to be a workload of a SPIFFE trust domain, and each answer tells its ID. It holds the
+//! domains, each as `DOMAIN:ROOTS`, with spaces between them.
 
 #![targets("x86_64-linux")]
 
 use rattle_async::net::TcpStream;
 use rattle_async::{Handle, Runtime};
 use rattle_h2::{Body, Field, Request, Reset, Response, Server};
-use rattle_tls::{Acceptor, Alarm, Clients, Clock, Limited, Named, TlsStream, Transport};
+use rattle_tls::{Acceptor, Alarm, Clients, Clock, Limited, Named, TlsStream, Transport, TrustDomain};
 use std::boxed::Box;
 use std::future::poll_fn;
 use std::net::{Ipv4Addr, Shutdown, SocketAddr};
@@ -111,11 +114,11 @@ fn field(name: &[u8], value: &[u8]) -> Field {
 
 #[partial]
 #[unconfined]
-async fn answer(peer: Arc<Vec<u8>>, request: Request, mut body: Body, response: Response) -> Result<(), Reset> {
+async fn answer(peer: Arc<String>, request: Request, mut body: Body, response: Response) -> Result<(), Reset> {
     let ok = [field(b":status", b"200"), field(b"content-type", b"text/plain")];
     match request.get(b":path") {
         Some(b"/") => {
-            let text = format!("Hello from Rattle, by HTTP/2 over TLS. Your certificate has {} bytes.\n", peer.len());
+            let text = format!("Hello from Rattle, by HTTP/2 over TLS. {peer}\n");
             response.send(&ok)?.end(text.as_bytes()).await
         }
         Some(b"/echo") => {
@@ -137,6 +140,17 @@ async fn answer(peer: Arc<Vec<u8>>, request: Request, mut body: Body, response: 
     }
 }
 
+/// What the client's certificate says.
+#[partial]
+#[unconfined]
+fn who(stream: &Stream) -> String {
+    let length = stream.peer().unwrap_or(&[]).len();
+    match stream.id() {
+        Some(id) => format!("Your certificate has {length} bytes. You are {} of {}.", id.as_str(), id.trust_domain()),
+        None => format!("Your certificate has {length} bytes."),
+    }
+}
+
 /// One answer for whatever was asked.
 #[partial]
 #[unconfined]
@@ -146,8 +160,7 @@ async fn answer_old(mut stream: Stream) -> Result<(), rattle_tls::Error> {
     if count == 0 {
         return Ok(());
     }
-    let length = stream.peer().unwrap_or(&[]).len();
-    let text = format!("Hello from Rattle, by HTTP/1.1 over TLS. Your certificate has {} bytes.\n", length);
+    let text = format!("Hello from Rattle, by HTTP/1.1 over TLS. {}\n", who(&stream));
     let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", text.len());
     for part in [head, text] {
         let mut rest = part.as_bytes();
@@ -185,7 +198,7 @@ async fn talk(handle: Handle, acceptor: Arc<Acceptor>, limits: Limits, _place: P
         }
         return;
     }
-    let peer = Arc::new(stream.peer().unwrap_or(&[]).to_vec());
+    let peer = Arc::new(who(&stream));
     let mut server = Server::new(stream);
     while let Some(next) = server.accept().await {
         match next {
@@ -229,7 +242,22 @@ fn main() {
     };
     let (chain, key, roots, revoked) = (read(2), read(3), read(4), read(5));
     let revoked = if all.len() > 5 { Some(revoked.as_slice()) } else { None };
-    let clients = if roots.is_empty() { Clients::Unknown } else { Clients::Known { roots: &roots, revoked } };
+    let mut trusted: Vec<(String, Vec<u8>)> = Vec::new();
+    for one in env::var("WORKLOADS").unwrap_or_default().split_whitespace() {
+        let Some((name, path)) = one.split_once(':') else {
+            println!("bad settings: WORKLOADS takes DOMAIN:ROOTS");
+            return;
+        };
+        trusted.push((String::from(name), fs::read(path).unwrap()));
+    }
+    let domains: Vec<TrustDomain<'_>> = trusted.iter().map(|(name, roots)| TrustDomain { name, roots }).collect();
+    let clients = if env::var("WORKLOADS").is_ok() {
+        Clients::Workloads(&domains)
+    } else if roots.is_empty() {
+        Clients::Unknown
+    } else {
+        Clients::Known { roots: &roots, revoked }
+    };
     let limits = Limits {
         handshake: Duration::from_millis(setting("HANDSHAKE_MS", 10_000)),
         idle: Duration::from_millis(setting("IDLE_MS", 120_000)),

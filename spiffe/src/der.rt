@@ -1,0 +1,80 @@
+//! Items of DER (X.690), as far as certificates need them.
+
+ghost { from Rattle.rattle_spiffe.specs.Der use IsItem, written };
+
+/// Splits `bytes` after `size` of them, for an item with this tag.
+#[total]
+fn cut(tag: u8, size: usize, bytes: &[u8]) -> Option<(u8, &[u8], &[u8])>
+    requires { size < 65536 }
+    ensures {
+        elim result [
+          | Some it ↦ (it.0 ≡ tag) × (length it.1.now ≡ size) × (bytes.now ≡ it.1.now ++ it.2.now)
+          | None ↦ ⊤
+        ]
+    }
+{
+    if bytes.len() < size {
+        return None;
+    }
+    let (body, rest) = bytes.split_at(size);
+    Some((tag, body, rest))
+}
+
+/// Takes the first item off `bytes`: its tag, what is in it, and what comes after it.
+///
+/// A length has to be written in the shortest way, and be below 64 KiB. A tag has one byte.
+#[total]
+pub(crate) fn item(bytes: &[u8]) -> Option<(u8, &[u8], &[u8])>
+    ensures { elim result [ Some it ↦ IsItem it.0 it.1.now it.2.now bytes.now | None ↦ ⊤ ] }
+{
+    let &[tag, first, ref after @ ..] = bytes else {
+        return None;
+    };
+    if tag & 31 == 31 {
+        return None;
+    }
+    if first < 128 {
+        return cut(tag, first as usize, after);
+    }
+    if first == 129 {
+        let &[low, ref after @ ..] = after else {
+            return None;
+        };
+        if low < 128 {
+            return None;
+        }
+        return cut(tag, low as usize, after);
+    }
+    if first == 130 {
+        let &[high, low, ref after @ ..] = after else {
+            return None;
+        };
+        if high == 0 {
+            return None;
+        }
+        return cut(tag, high as usize * 256 + low as usize, after);
+    }
+    None
+}
+
+/// The item with this tag that `bytes` start with, and what comes after it.
+#[total]
+pub(crate) fn tagged(bytes: &[u8], tag: u8) -> Option<(&[u8], &[u8])>
+    ensures { elim result [ Some it ↦ IsItem tag it.0.now it.1.now bytes.now | None ↦ ⊤ ] }
+{
+    match item(bytes) {
+        Some((found, body, rest)) => if found == tag { Some((body, rest)) } else { None },
+        None => None,
+    }
+}
+
+/// The item with this tag that `bytes` are.
+#[total]
+pub(crate) fn whole(bytes: &[u8], tag: u8) -> Option<&[u8]>
+    ensures { elim result [ Some body ↦ bytes.now ≡ written tag body.now | None ↦ ⊤ ] }
+{
+    match tagged(bytes, tag) {
+        Some((body, rest)) => if rest.is_empty() { Some(body) } else { None },
+        None => None,
+    }
+}
