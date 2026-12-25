@@ -1,0 +1,209 @@
+//! SPIFFE IDs (the standard SPIFFE-ID, 2).
+
+ghost { from Rattle.rattle_spiffe.specs.Id use AreSegments, IsDomain, IsId, IsSegment, StartsWithSegment, all_allowed, allowed, scheme, segment };
+ghost { from native.List use get_elem? as item_at };
+
+use std::str;
+use std::string::String;
+
+const SLASH: u8 = b'/';
+
+/// Whether a trust domain, or with `capitals` a path's segment, may have this character.
+#[total]
+fn is_allowed(c: u8, capitals: bool) -> bool
+    ensures { result ≡ allowed capitals c }
+{
+    c >= b'a' && c <= b'z'
+        || c >= b'0' && c <= b'9'
+        || c == b'-'
+        || c == b'.'
+        || c == b'_'
+        || capitals && c >= b'A' && c <= b'Z'
+}
+
+/// How many of the first bytes are allowed. The one after them isn't.
+#[total]
+fn run(bytes: &[u8], capitals: bool) -> usize
+    ensures { result ≤ length bytes.now }
+    ensures fits { all_allowed capitals (take result bytes.now) ≡ true }
+    ensures ends { (c : ℕ) → item_at bytes.now result ≡ Some c → allowed capitals c ≡ false }
+{
+    let mut count = 0;
+    while count < bytes.len() {
+        if !is_allowed(bytes[count], capitals) {
+            return count;
+        }
+        count += 1;
+    }
+    count
+}
+
+/// Whether this is `.` or `..`, which move about in a path.
+#[total]
+fn is_dots(it: &[u8]) -> bool
+    ensures yes { result ≡ true → (it.now ≡ [ 46 ]) ⊎ (it.now ≡ [ 46, 46 ]) }
+    ensures not { result ≡ false → (it.now ≢ [ 46 ]) × (it.now ≢ [ 46, 46 ]) }
+{
+    matches!(it, &[b'.'] | &[b'.', b'.'])
+}
+
+/// Takes the first segment off a path, without its slash.
+#[total]
+fn segment(path: &[u8]) -> Option<(&[u8], &[u8])>
+    ensures {
+        elim result [
+          | Some it ↦ StartsWithSegment path.now it.0.now it.1.now
+          | None ↦ (first rest : List ℕ) → StartsWithSegment path.now first rest → ⊥
+        ]
+    }
+{
+    let &[slash, ref after @ ..] = path else {
+        return None;
+    };
+    if slash != SLASH {
+        return None;
+    }
+    let count = run(after, true);
+    let (first, rest) = after.split_at(count);
+    if first.is_empty() {
+        return None;
+    }
+    if is_dots(first) {
+        return None;
+    }
+    Some((first, rest))
+}
+
+/// Whether this is empty, or segments that each come after a slash.
+#[total]
+fn is_path(path: &[u8]) -> bool
+    ensures { result ≡ true → AreSegments path.now }
+    ensures refused { result ≡ false → AreSegments path.now → ⊥ }
+{
+    let mut rest = path;
+    while !rest.is_empty() {
+        let Some((_first, others)) = segment(rest) else {
+            return false;
+        };
+        rest = others;
+    }
+    true
+}
+
+/// What comes after `spiffe://`.
+#[total]
+fn after_scheme(text: &[u8]) -> Option<&[u8]>
+    ensures {
+        elim result [
+          | Some rest ↦ text.now ≡ scheme ++ rest.now
+          | None ↦ (rest : List ℕ) → text.now ≡ scheme ++ rest → ⊥
+        ]
+    }
+{
+    if let &[b's', b'p', b'i', b'f', b'f', b'e', b':', b'/', b'/', ref rest @ ..] = text { Some(rest) } else { None }
+}
+
+/// The trust domain and the path of an ID.
+#[total]
+fn split(text: &[u8]) -> Option<(&[u8], &[u8])>
+    ensures {
+        elim result [
+          | Some it ↦ IsId text.now it.0.now it.1.now
+          | None ↦ (domain path : List ℕ) → IsId text.now domain path → ⊥
+        ]
+    }
+{
+    if text.len() > 2048 {
+        return None;
+    }
+    let Some(after) = after_scheme(text) else {
+        return None;
+    };
+    let count = run(after, false);
+    let (domain, path) = after.split_at(count);
+    if count == 0 || count > 255 {
+        return None;
+    }
+    if path.is_empty() {
+        return None;
+    }
+    if !is_path(path) {
+        return None;
+    }
+    Some((domain, path))
+}
+
+/// Whether this may be the name of a trust domain (SPIFFE-ID, 2.1).
+#[total]
+pub fn is_trust_domain(name: &[u8]) -> bool
+    ensures { result ≡ true → IsDomain name.now }
+    ensures refused { result ≡ false → IsDomain name.now → ⊥ }
+{
+    let count = run(name, false);
+    if count != name.len() {
+        return false;
+    }
+    count > 0 && count < 256
+}
+
+/// The ID of a workload, such as `spiffe://example.org/billing/api`.
+///
+/// Its trust domain has at most 255 of the characters `a-z 0-9 . - _`, and no capitals. Its path has at least one
+/// segment, of the same characters and capitals, and none is empty, `.` or `..`. The whole has at most 2048 bytes.
+#[derive(Clone, Debug, PartialEq, Eq, Drop)]
+pub struct Id {
+    text: String,
+    domain: String,
+    path: String,
+    ghost is_id: { IsId text domain path },
+}
+
+impl Id {
+    /// Reads an ID, and gives `None` if `text` isn't one.
+    #[total]
+    pub fn new(text: &[u8]) -> Option<Id>
+        ensures {
+            elim result [
+              | Some id ↦ id.text ≡ text.now
+              | None ↦ (domain path : List ℕ) → IsId text.now domain path → ⊥
+            ]
+        }
+    {
+        let Some((domain, path)) = split(text) else {
+            return None;
+        };
+        let Ok(text) = str::from_utf8(text) else {
+            return None;
+        };
+        let Ok(domain) = str::from_utf8(domain) else {
+            return None;
+        };
+        let Ok(path) = str::from_utf8(path) else {
+            return None;
+        };
+        Some(Id { text: String::from(text), domain: String::from(domain), path: String::from(path) })
+    }
+
+    #[total]
+    pub fn as_str(&self) -> &str
+        ensures { result.now ≡ self.now.text }
+    {
+        self.text.as_str()
+    }
+
+    /// The trust domain's name, such as `example.org`.
+    #[total]
+    pub fn trust_domain(&self) -> &str
+        ensures { result.now ≡ self.now.domain }
+    {
+        self.domain.as_str()
+    }
+
+    /// The path, such as `/billing/api`.
+    #[total]
+    pub fn path(&self) -> &str
+        ensures { result.now ≡ self.now.path }
+    {
+        self.path.as_str()
+    }
+}

@@ -8,10 +8,13 @@
 mod engine;
 pub mod limits;
 pub mod settings;
+mod spiffe;
 pub mod stream;
 
 pub use limits::Limited;
 pub use rattle_transport::{Alarm, Clock};
-pub use settings::{Acceptor, Clients, Connector, Named};
+pub use rattle_spiffe::Id;
+pub use settings::{Acceptor, Clients, Connector, Named, WorkloadConnector};
+pub use spiffe::{Expected, TrustDomain};
 pub use stream::{Error, Phase, TlsStream};
 pub use rattle_transport::Transport;

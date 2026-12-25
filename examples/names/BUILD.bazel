@@ -1,0 +1,12 @@
+load("@rattle//bazel:rules.bzl", "rattle_binary")
+
+rattle_binary(
+    name = "names",
+    o3 = True,
+    # The library carries the proofs. This way a trial of the program takes seconds.
+    proved = False,
+    deps = [
+        "//spiffe:rattle_spiffe",
+        "@rattle//library/std",
+    ],
+)

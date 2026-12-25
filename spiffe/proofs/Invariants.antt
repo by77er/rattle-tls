@@ -1,0 +1,50 @@
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.rattle_spiffe.crate.given use certificate-only-given, certificate-uri-given, id-is_path-given, id-run-given
+from Rattle.rattle_spiffe.specs.Der use Extension, Name, are_kinds, extension, found, joined, name, uris, values
+from Rattle.rattle_spiffe.specs.Id use AreSegments, all_allowed
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+
+abbrev pub certificate-only {𝓁} : certificate-only-given {𝓁, _}
+certificate-only = record {
+  loop-rest-measure = λ now. length now.rest;
+  loop-rest = λ now.
+      (before : List Extension)
+      × (now.list.now ≡ joined (map extension before) ++ now.rest.now)
+      × (values now.number before ≡ found now.value);
+}
+
+abbrev pub certificate-uri {𝓁} : certificate-uri-given {𝓁, _}
+certificate-uri = record {
+  loop-rest-measure = λ now. length now.rest;
+  loop-rest = λ now.
+      (before : List Name)
+      × (now.names.now ≡ joined (map name before) ++ now.rest.now)
+      × (are_kinds before ≡ true)
+      × (uris before ≡ found now.uri);
+}
+
+abbrev pub id-run {𝓁} : id-run-given {𝓁, _}
+id-run = record {
+  loop-count-measure = λ now. length now.bytes - now.count;
+  loop-count = λ now. (now.count ≤ length now.bytes.now) × (all_allowed now.capitals (take now.count now.bytes.now) ≡ true);
+}
+
+abbrev pub id-is_path {𝓁} : id-is_path-given {𝓁, _}
+id-is_path = record {
+  loop-rest-measure = λ now. length now.rest;
+  loop-rest = λ now. (AreSegments now.rest.now → AreSegments now.path.now) × (AreSegments now.path.now → AreSegments now.rest.now);
+}

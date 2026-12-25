@@ -1,5 +1,6 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
+from Rattle.rattle_tls.crate.given use spiffe-find-given
 from Rattle.rattle_tls.crate.given use
     stream-impl-TlsStream-T-try_shake-given, stream-impl-TlsStream-T-push-given, stream-impl-TlsStream-T-linger-given,
     stream-impl-TlsStream-T-try_read-given
@@ -8,7 +9,7 @@ from Rattle.rattle_tls.crate.contracts use
     stream-impl-TlsStream-T-push-contract, stream-impl-TlsStream-T-linger-contract, stream-impl-TlsStream-T-try_read-contract
 from Rattle.std.contracts use string-String-read-Hidden
 from Rattle.rattle_tls.types use Failed, Shaking
-from RattleGenerated.Prelude use ℕ, ◌<◌, ◌≡◌, ◌≤◌
+from RattleGenerated.Prelude use ℕ, ⊤, ◌-◌, ◌<◌, ◌≡◌, ◌≤◌
 from native.List use length
 
 abbrev pub stream-impl-TlsStream-T-push {𝓁}
@@ -45,7 +46,7 @@ stream-impl-TlsStream-T-try_read generics = record {
 }
 
 abbrev pub stream-impl-TlsStream-T-linger {𝓁}
-    : (generics : (stream-impl-TlsStream-T-linger-contract {𝓁}).Generics) → stream-impl-TlsStream-T-linger-given {𝓁, _} generics
+    : ⦃text : string-String-read-Hidden {𝓁}⦄ → (generics : (stream-impl-TlsStream-T-linger-contract {𝓁}).Generics) → stream-impl-TlsStream-T-linger-given {𝓁, _} generics
 stream-impl-TlsStream-T-linger generics = record {
   loop-turns-measure = λ now. now.turns;
   loop-turns = λ now.
@@ -53,4 +54,10 @@ stream-impl-TlsStream-T-linger generics = record {
       (it.phase ≡ now.args.self.old.phase)
       × (it.used ≤ it.filled) × (it.filled ≤ length it.input) × (it.sent ≤ it.ready) × (it.ready ≤ length it.output)
       × (it.phase ≡ Shaking → (length it.protocol ≡ 0) × (length it.peer ≡ 0));
+}
+
+abbrev pub spiffe-find {𝓁} : spiffe-find-given {𝓁, _}
+spiffe-find = record {
+  loop-i-measure = λ now. length now.domains - now.i;
+  loop-i = λ now. ⊤;
 }

@@ -1,0 +1,118 @@
+-- Bytes are the DER of at most one thing, so what a certificate says is well defined.
+from Rattle.rattle_spiffe.specs.Der use Extension, IsBody, IsSigned, Name, Names, extension, joined, name, octets, uris, values, written
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, lengths, replicate, set
+from std.List use Perm, head-eq_of_cons-eq, tail-eq_of_cons-eq, append-nil, append_assoc, map, reverse
+use std.List.Perm
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub octets-same : (m n : ℕ) (s t : List ℕ) → octets m ++ s ≡ octets n ++ t → (m ≡ n) × (s ≡ t)
+octets-same m n s t same = (grind, grind)
+
+pub append-same : (a b x y : List ℕ) → length a ≡ length b → a ++ x ≡ b ++ y → (a ≡ b) × (x ≡ y)
+append-same [] [] x y _ same = (refl, same)
+append-same [] (_ ∷ _) x y long _ = absurd omega
+append-same (_ ∷ _) [] x y long _ = absurd omega
+append-same (p ∷ a) (q ∷ b) x y long same =
+  let deep = append-same a b x y omega (tail-eq_of_cons-eq same) in
+  (cc only (head-eq_of_cons-eq same, deep.0), deep.1)
+
+pub written-same : (t u : ℕ) (a b x y : List ℕ) → written t a ++ x ≡ written u b ++ y → (t ≡ u) × (a ≡ b) × (x ≡ y)
+written-same t u a b x y same =
+  let inner : octets (length a) ++ (a ++ x) ≡ octets (length b) ++ (b ++ y)
+    = sym (append_assoc (octets (length a)) a x) ∙ tail-eq_of_cons-eq same ∙ append_assoc (octets (length b)) b y in
+  let sizes = octets-same (length a) (length b) (a ++ x) (b ++ y) inner in
+  let parts = append-same a b x y sizes.0 sizes.1 in
+  (head-eq_of_cons-eq same, parts.0, parts.1)
+
+pub names-same : (one other : List Name) → joined (map name one) ≡ joined (map name other) → one ≡ other
+names-same [] [] _ = refl
+names-same [] (_ ∷ _) same = absurd grind
+names-same (_ ∷ _) [] same = absurd grind
+names-same (a ∷ one) (b ∷ other) same =
+  let parts = written-same a.tag b.tag a.body b.body (joined (map name one)) (joined (map name other)) same in
+  let first : a ≡ b = λ i. record { tag = parts.0 i; body = parts.1 i } in
+  let rest = names-same one other parts.2 in
+  λ i. first i ∷ rest i
+
+mark : Bool → List ℕ
+mark critical = cond critical [ 1, 1, 255 ] []
+
+mark-same : (one other : Bool) (a b : List ℕ) → mark one ++ (written 4 a ++ []) ≡ mark other ++ (written 4 b ++ []) → (one ≡ other) × (a ≡ b)
+unfolding mark
+mark-same true true a b same = (refl, (written-same 4 4 a b [] [] grind).1)
+mark-same false false a b same = (refl, (written-same 4 4 a b [] [] same).1)
+mark-same true false a b same = absurd grind
+mark-same false true a b same = absurd grind
+
+pub extension-same : (a b : Extension) (x y : List ℕ) → extension a ++ x ≡ extension b ++ y → (a ≡ b) × (x ≡ y)
+unfolding mark
+extension-same a b x y same =
+  let outer = written-same 48 48 _ _ x y same in
+  let ids = written-same 6 6 a.id b.id _ _ outer.1 in
+  let rest = mark-same a.critical b.critical a.value b.value ids.2 in
+  (λ i. record { id = ids.1 i; critical = rest.0 i; value = rest.1 i }, outer.2)
+
+pub extensions-same : (one other : List Extension) → joined (map extension one) ≡ joined (map extension other) → one ≡ other
+extensions-same [] [] _ = refl
+extensions-same [] (_ ∷ _) same = absurd grind
+extensions-same (_ ∷ _) [] same = absurd grind
+extensions-same (a ∷ one) (b ∷ other) same =
+  let parts = extension-same a b (joined (map extension one)) (joined (map extension other)) same in
+  let rest = extensions-same one other parts.1 in
+  λ i. parts.0 i ∷ rest i
+
+one-value : (a b : List ℕ) → [ a ] ≡ [ b ] → a ≡ b
+one-value _ _ same = head-eq_of_cons-eq same
+
+whole-same : (tag : ℕ) (a b : List ℕ) → written tag a ≡ written tag b → a ≡ b
+whole-same tag a b same = (written-same tag tag a b [] [] (append-nil (written tag a) ∙ same ∙ sym (append-nil (written tag b)))).1
+
+signed-same : (certificate one other : List ℕ) → IsSigned certificate one → IsSigned certificate other → one ≡ other
+signed-same certificate one other (_, _, a) (_, _, b) =
+  (written-same 48 48 one other _ _ (whole-same 48 _ _ (sym a ∙ b))).1
+
+body-same : (body one other : List ℕ) → IsBody body one → IsBody body other → one ≡ other
+body-same body one other (s, a, i, v, j, k, x) (s', a', i', v', j', k', y) =
+  let e0 = written-same 160 160 [ 2, 1, 2 ] [ 2, 1, 2 ]
+    (joined [ written 2 s, written 48 a, written 48 i, written 48 v, written 48 j, written 48 k, written 163 (written 48 one) ])
+    (joined [ written 2 s', written 48 a', written 48 i', written 48 v', written 48 j', written 48 k', written 163 (written 48 other) ]) (sym x ∙ y) in
+  let e1 = written-same 2 2 s s'
+    (joined [ written 48 a, written 48 i, written 48 v, written 48 j, written 48 k, written 163 (written 48 one) ])
+    (joined [ written 48 a', written 48 i', written 48 v', written 48 j', written 48 k', written 163 (written 48 other) ]) e0.2 in
+  let e2 = written-same 48 48 a a'
+    (joined [ written 48 i, written 48 v, written 48 j, written 48 k, written 163 (written 48 one) ])
+    (joined [ written 48 i', written 48 v', written 48 j', written 48 k', written 163 (written 48 other) ]) e1.2 in
+  let e3 = written-same 48 48 i i'
+    (joined [ written 48 v, written 48 j, written 48 k, written 163 (written 48 one) ])
+    (joined [ written 48 v', written 48 j', written 48 k', written 163 (written 48 other) ]) e2.2 in
+  let e4 = written-same 48 48 v v'
+    (joined [ written 48 j, written 48 k, written 163 (written 48 one) ])
+    (joined [ written 48 j', written 48 k', written 163 (written 48 other) ]) e3.2 in
+  let e5 = written-same 48 48 j j'
+    (joined [ written 48 k, written 163 (written 48 one) ])
+    (joined [ written 48 k', written 163 (written 48 other) ]) e4.2 in
+  let e6 = written-same 48 48 k k'
+    (joined [ written 163 (written 48 one) ])
+    (joined [ written 163 (written 48 other) ]) e5.2 in
+  whole-same 48 one other (written-same 163 163 (written 48 one) (written 48 other) [] [] e6.2).1
+
+-- A certificate names at most one text.
+pub one_name : (certificate one other : List ℕ) → Names certificate one → Names certificate other → one ≡ other
+one_name certificate one other (body, all, names, signed, holds, others, _, uri, _, _) (body', all', names', signed', holds', others', _, uri', _, _) =
+  let bodies : body ≡ body' = signed-same certificate body body' signed signed' in
+  let lists : joined (map extension all) ≡ joined (map extension all')
+    = body-same body' _ _ (subst (λ x. IsBody x (joined (map extension all))) bodies holds) holds' in
+  let alls : all ≡ all' = extensions-same all all' lists in
+  let texts : written 48 (joined (map name names)) ≡ written 48 (joined (map name names'))
+    = one-value _ _ (sym others ∙ ap (values 17) alls ∙ others') in
+  let same : names ≡ names' = names-same names names' (whole-same 48 _ _ texts) in
+  one-value one other (sym uri ∙ ap uris same ∙ uri')

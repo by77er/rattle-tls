@@ -4,13 +4,15 @@
 //! long as the program is built with `panic=unwind`, and a session that fails stays failed. Its texts hold no input.
 #![forbid(unsafe_code)]
 
-use rustls::client::WebPkiServerVerifier;
-use rustls::crypto::{CryptoProvider, aws_lc_rs};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::client::{WebPkiServerVerifier, verify_server_cert_signed_by_trust_anchor};
+use rustls::crypto::{CryptoProvider, aws_lc_rs, verify_tls13_signature};
 use rustls::pki_types::pem::{self, PemObject};
-use rustls::pki_types::{CertificateDer, CertificateRevocationListDer, PrivateKeyDer, ServerName};
+use rustls::pki_types::{CertificateDer, CertificateRevocationListDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::server::{ClientHello, ResolvesServerCert, ResolvesServerCertUsingSni, WebPkiClientVerifier};
 use rustls::sign::CertifiedKey;
 use rustls::{ClientConfig, ClientConnection, Connection, RootCertStore, ServerConfig, ServerConnection};
+use rustls::{DigitallySignedStruct, SignatureScheme};
 use std::io::{Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -29,6 +31,8 @@ const BROKEN: u8 = 3;
 enum Kind {
     Server(Arc<ServerConfig>),
     Client(Arc<ClientConfig>),
+    /// A client that looks for a workload, so it has no name to give or to check.
+    Workload(Arc<ClientConfig>),
 }
 
 /// Who we are, whom we trust and what we speak.
@@ -157,6 +161,77 @@ fn named(mut wire: &[u8]) -> Result<ResolvesServerCertUsingSni, Reason> {
     Ok(all)
 }
 
+/// Checks a server's chain up to `roots`, and its signature, but **no name**. Whoever uses this has to check who the
+/// server is, which `tls/src/spiffe.rt` does.
+#[derive(Debug)]
+struct Nameless {
+    roots: Arc<RootCertStore>,
+    provider: Arc<CryptoProvider>,
+}
+
+impl ServerCertVerifier for Nameless {
+    fn verify_server_cert(
+        &self,
+        leaf: &CertificateDer<'_>,
+        others: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        let leaf = rustls::server::ParsedCertificate::try_from(leaf)?;
+        let algorithms = self.provider.signature_verification_algorithms.all;
+        verify_server_cert_signed_by_trust_anchor(&leaf, &self.roots, others, now, algorithms)?;
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        _: &[u8],
+        _: &CertificateDer<'_>,
+        _: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        Err(rustls::Error::General("TLS 1.2 is off".into()))
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        leaf: &CertificateDer<'_>,
+        signature: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(message, leaf, signature, &self.provider.signature_verification_algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.provider.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// The authorities of one trust domain.
+pub struct Roots {
+    store: Result<Arc<RootCertStore>, String>,
+}
+
+impl Roots {
+    pub fn new(trusted: &[u8]) -> Roots {
+        Roots { store: caught(|| roots(trusted)) }
+    }
+
+    /// Why these can't be used, or nothing if they can.
+    pub fn problem(&self) -> &str {
+        match &self.store {
+            Ok(_) => "",
+            Err(problem) => problem,
+        }
+    }
+}
+
+impl Drop for Roots {
+    fn drop(&mut self) {
+        discard(std::mem::replace(&mut self.store, Err(String::new())));
+    }
+}
+
 impl Config {
     /// A server. With `client_roots`, it asks each client for a certificate that ends in one of them, and without
     /// `optional` it refuses clients that have none. `lists` are certificate revocation lists, at most one of each authority, or
@@ -218,6 +293,24 @@ impl Config {
         Config { kind }
     }
 
+    /// A client that looks for a workload. A server's chain has to end in `trusted`, but its name isn't checked, and the
+    /// client tells it no name by SNI.
+    pub fn workload(trusted: &[u8], chain: &[u8], key: &[u8], alpn: &[u8]) -> Config {
+        let kind = caught(|| {
+            let verifier = Nameless { roots: roots(trusted)?, provider: provider() };
+            let mut config = ClientConfig::builder_with_provider(provider())
+                .with_protocol_versions(&[&rustls::version::TLS13])?
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(verifier))
+                .with_client_auth_cert(certificates(chain)?, private_key(key)?)?;
+            config.alpn_protocols = protocols(alpn)?;
+            config.resumption = rustls::client::Resumption::disabled();
+            config.enable_sni = false;
+            Ok(Kind::Workload(Arc::new(config)))
+        });
+        Config { kind }
+    }
+
     /// Why this can't be used, or nothing if it can.
     pub fn problem(&self) -> &str {
         match &self.kind {
@@ -252,6 +345,11 @@ impl Session {
             Ok(Kind::Server(config)) => caught(|| Ok(ServerConnection::new(config.clone())?.into())),
             Ok(Kind::Client(config)) => caught(|| {
                 let name = ServerName::try_from(name.to_owned())?;
+                Ok(ClientConnection::new(config.clone(), name)?.into())
+            }),
+            Ok(Kind::Workload(config)) => caught(|| {
+                // The library needs a name here. This one is reserved, and is neither sent nor checked.
+                let name = ServerName::try_from("workload.invalid")?;
                 Ok(ClientConnection::new(config.clone(), name)?.into())
             }),
         };
@@ -355,6 +453,26 @@ impl Session {
     /// Copies that certificate, as DER, and gives how many bytes it copied.
     pub fn copy_certificate(&self, out: &mut [u8]) -> usize {
         copy(self.certificate(), out)
+    }
+
+    /// Whether `leaf` is the peer's own certificate, and its chain ends in one of `roots`, now and for the peer's side.
+    pub fn vouch(&self, leaf: &[u8], roots: &Roots) -> bool {
+        let (Ok(tls), Ok(roots)) = (&self.tls, &roots.store) else { return false };
+        let checked = caught(|| {
+            let (own, others) = tls.peer_certificates().and_then(|all| all.split_first()).ok_or("no certificate")?;
+            if own.as_ref() != leaf {
+                return Err("another certificate".into());
+            }
+            let usage = match tls {
+                Connection::Server(_) => webpki::KeyUsage::client_auth(),
+                Connection::Client(_) => webpki::KeyUsage::server_auth(),
+            };
+            let algorithms = provider().signature_verification_algorithms.all;
+            webpki::EndEntityCert::try_from(own)?
+                .verify_for_usage(algorithms, &roots.roots, others, UnixTime::now(), usage, None, None)?;
+            Ok(())
+        });
+        checked.is_ok()
     }
 
     fn certificate(&self) -> &[u8] {

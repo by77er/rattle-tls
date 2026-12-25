@@ -92,6 +92,25 @@ TLS has them built in, and rustls supports them, so they already work. They are 
 - **Reaching the application:** the stream gives the client's own certificate, and only that one. Others that a client sends may have no part in the checked chain. HTTP/2 passes nothing on: the application gives the value to its handlers, and the service framework may get a place for it later.
 - **Taking a certificate back:** for a small private group, keep a list of allowed certificates in the application and remove a line. Use your own authority, and certificates that last about 90 days. Revocation lists work too. Each authority on the way needs a current one, and a missing or out-of-date list locks its clients out.
 
+## Workloads (SPIFFE)
+
+25 December 2026. `Clients::Workloads` and `WorkloadConnector` follow [SPIFFE-ID](https://github.com/spiffe/spiffe/blob/main/standards/SPIFFE-ID.md) and [X.509-SVID](https://github.com/spiffe/spiffe/blob/main/standards/X509-SVID.md).
+
+**The danger is mixing up domains.** With several trust domains, a chain that ends in any known root says little: the authority of one could issue an ID in another. So the ID in the certificate has to choose the roots.
+
+1. **In the handshake,** rustls checks the chain against the roots of all domains together, and the peer's signature. A stranger gets the usual alert.
+2. **Then Rattle reads the certificate itself,** finds the ID, and compares it with what is expected. The code that reads it is proved against a description of the bytes.
+3. **Then it asks the shim about those same bytes** and the roots of the ID's own domain only. The shim compares them with the peer's certificate and has `rustls-webpki` check the chain again.
+
+- **The chain is checked twice,** which costs a few signature checks for each connection. In return, the choice of roots is in proved code, and the shim has no part in it. A verifier of ours inside rustls could do it once, and could give an alert.
+- **A client does 2 and 3 before its last flight,** so a wrong server never gets its certificate. The tests see this from the server's side.
+- **The shim grew by about 110 lines.** One part needs care: a client's verifier that checks no name, used only by `WorkloadConnector`.
+- **By the standard, a verifier must refuse** more than one URI name, `cA`, `keyCertSign`, `cRLSign`, another scheme and an empty path. All of these are proved here. rustls ignores the key usage.
+- **Stricter than others:** extensions and lengths must be exact DER, and the certificate can't have unique IDs. rustls refuses those too.
+- **Parts that aren't looked into,** such as the key and the dates, are rustls's to check. The parser alone can find an ID in a certificate that is broken there.
+
+**What the Workload API would take:** a gRPC client over a Unix socket for `FetchX509SVID`, which streams new certificates and bundles, and settings that can be exchanged while connections go on. `rattle-grpc` can do the first. For the second, a program can make a new `Acceptor` from time to time, and swap it in for new connections.
+
 **Cloudflare's "Authenticated Origin Pulls"** makes Cloudflare show a client certificate to your server. It is on every plan, including Free. It needs the encryption mode Full or stricter.
 - The simple form uses one certificate for all of Cloudflare's customers. It proves "this is Cloudflare", not "this is my site". Upload your own certificate for that, and trust only its authority.
 - It has no effect through Cloudflare Tunnel, which already proves who it is. With Envoy in front, Envoy would do the check.

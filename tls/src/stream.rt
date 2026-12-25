@@ -1,8 +1,12 @@
 //! A TLS connection.
 
 ghost { from Rattle.rattle_tls.types use Ended, Failed, Open, Shaking };
+ghost { from Rattle.rattle_spiffe.specs.Der use Names };
+ghost { from Rattle.rattle_tls.specs use Admitted };
 
 use crate::engine::{self, ENDED, OPEN, SHAKING, Session};
+use crate::spiffe::{self, Rules, Svid};
+use rattle_spiffe::Id;
 use rattle_transport::Transport;
 use std::future::poll_fn;
 use std::io;
@@ -78,17 +82,35 @@ pub struct TlsStream<T: Transport + Drop> {
     again: bool,
     protocol: Vec<u8>,
     peer: Vec<u8>,
+    /// Which workload the peer is, if the settings ask for one.
+    svid: Option<Svid>,
     ghost within: {
         (used ≤ filled) × (filled ≤ length input) × (sent ≤ ready) × (ready ≤ length output)
     },
     /// Who the peer is and what it speaks isn't told before the handshake is done.
     ghost secret: { phase ≡ Shaking → (length protocol ≡ 0) × (length peer ≡ 0) },
+    /// The workload is the one in the peer's certificate, and not in some other.
+    ghost theirs: { elim svid [ Some it ↦ it.by.leaf ≡ peer | None ↦ ⊤ ] },
+}
+
+/// Whether the rules let this workload in. Without rules there is no workload.
+#[total]
+fn admitted(rules: Option<Rules<'_>>, svid: &Option<Svid>) -> bool
+    ensures { result ≡ true → Admitted rules svid.now }
+{
+    match (rules, svid) {
+        (None, None) => return true,
+        (Some(rules), Some(svid)) => return spiffe::admits(rules, svid.id()),
+        _ => return false,
+    }
 }
 
 impl<T: Transport + Drop> TlsStream<T> {
     #[partial]
     #[unconfined]
-    pub(crate) async fn shake(session: Session, below: T) -> Result<TlsStream<T>, Error> {
+    pub(crate) async fn shake(session: Session, rules: Option<Rules<'_>>, below: T) -> Result<TlsStream<T>, Error>
+        ensures { elim result [ Ok it ↦ Admitted rules it.svid | Err _ ↦ ⊤ ] }
+    {
         let mut stream = TlsStream {
             below,
             session,
@@ -105,8 +127,13 @@ impl<T: Transport + Drop> TlsStream<T> {
             again: false,
             protocol: Vec::new(),
             peer: Vec::new(),
+            svid: None,
         };
-        poll_fn(|context| stream.poll_shake(context)).await?;
+        poll_fn(|context| stream.poll_shake(context, rules)).await?;
+        // `meet` has seen to this. The closure's contract can't say so here, and asking again costs a few comparisons.
+        if !admitted(rules, &stream.svid) {
+            return Err(Error::Over);
+        }
         Ok(stream)
     }
 
@@ -121,6 +148,20 @@ impl<T: Transport + Drop> TlsStream<T> {
     /// which clients may do what.
     pub fn peer(&self) -> Option<&[u8]> {
         if self.peer.is_empty() { None } else { Some(&self.peer) }
+    }
+
+    /// Which workload the peer is. It is `None` only if the settings ask for no SPIFFE ID.
+    ///
+    /// This is the one ID in [`TlsStream::peer`], and the chain of that certificate ends in the roots of the ID's own
+    /// trust domain. That says nothing about what the workload may do.
+    #[total]
+    pub fn id(&self) -> Option<&Id>
+        ensures { elim result [ Some id ↦ Names self.now.peer id.now.text | None ↦ self.now.svid ≡ None ] }
+    {
+        match &self.svid {
+            Some(svid) => Some(svid.id()),
+            None => None,
+        }
     }
 
     /// Ends the connection here, and gives the reason.
@@ -260,10 +301,10 @@ impl<T: Transport + Drop> TlsStream<T> {
 
     #[partial]
     #[unconfined]
-    fn poll_shake(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Error>>
+    fn poll_shake(&mut self, context: &mut Context<'_>, rules: Option<Rules<'_>>) -> Poll<Result<(), Error>>
         ensures { result ≡ Ready (Ok tt) → self.new.phase ≡ Open }
     {
-        let result = self.try_shake(context);
+        let result = self.try_shake(context, rules);
         if let Poll::Ready(Err(_)) = &result {
             self.linger(context);
         }
@@ -294,19 +335,35 @@ impl<T: Transport + Drop> TlsStream<T> {
 
     #[total]
     #[unconfined]
-    fn try_shake(&mut self, context: &mut Context<'_>) -> Poll<Result<(), Error>>
+    fn try_shake(&mut self, context: &mut Context<'_>, rules: Option<Rules<'_>>) -> Poll<Result<(), Error>>
         ensures { result ≡ Ready (Ok tt) → self.new.phase ≡ Open }
     {
         let mut turns = TURNS;
         while turns > 0 {
             turns -= 1;
+            if rules.is_some() && matches!(self.phase, Phase::Shaking) {
+                let status = engine::status(&mut self.session);
+                if status == OPEN || status == ENDED {
+                    // A client's own certificate waits to be sent now. A server that it doesn't expect never gets it.
+                    self.phase = Phase::Open;
+                    if let Err(error) = self.meet(rules) {
+                        self.silence();
+                        // The library has no alert for this, so the peer only sees that we hang up.
+                        let _ = self.below.poll_close(context);
+                        return Poll::Ready(Err(error));
+                    }
+                }
+            }
             let sending = self.push(context);
             let status = engine::status(&mut self.session);
             if status == OPEN || status == ENDED {
                 match sending {
                     Poll::Ready(Ok(())) => {
+                        if matches!(self.phase, Phase::Open) {
+                            return Poll::Ready(Ok(()));
+                        }
                         self.phase = Phase::Open;
-                        return Poll::Ready(self.meet());
+                        return Poll::Ready(self.meet(rules));
                     }
                     Poll::Pending => return Poll::Pending,
                     // The peer may have said why it takes no more, so that is still read.
@@ -334,7 +391,7 @@ impl<T: Transport + Drop> TlsStream<T> {
 
     /// Learns what was agreed on, and who the peer is. If that can't be told, there is no connection.
     #[total]
-    fn meet(&mut self) -> Result<(), Error>
+    fn meet(&mut self, rules: Option<Rules<'_>>) -> Result<(), Error>
         requires { self.old.phase ≡ Open }
         ensures { result ≡ Ok tt → self.new.phase ≡ Open }
     {
@@ -353,7 +410,15 @@ impl<T: Transport + Drop> TlsStream<T> {
         if engine::copy_certificate(&self.session, &mut certificate) != length {
             return Err(self.fail_by_session());
         }
+        let svid = match rules {
+            Some(rules) => match spiffe::identify(&self.session, &certificate, rules) {
+                Ok(svid) => Some(svid),
+                Err(reason) => return Err(self.fail(Error::Tls(String::from(reason)))),
+            },
+            None => None,
+        };
         self.peer = certificate;
+        self.svid = svid;
         Ok(())
     }
 

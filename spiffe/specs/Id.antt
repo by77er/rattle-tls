@@ -1,0 +1,51 @@
+-- SPIFFE IDs, as the bytes that they are written in (SPIFFE-ID, 2).
+from Rattle.rattle_spiffe.specs.Der use joined
+from RattleGenerated.Prelude use Bool, List, Some, [], eqb, false, leb, length, true, ℕ, ⊤, ◌&&◌, ◌++◌, ◌<◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌||◌
+from native.List use get_elem?
+from std.List use map
+
+-- `spiffe://`
+abbrev pub scheme : List ℕ
+scheme = [ 115, 112, 105, 102, 102, 101, 58, 47, 47 ]
+
+abbrev pub is_between : ℕ → ℕ → ℕ → Bool
+is_between low high c = leb low c && leb c high
+
+-- A letter, a digit, a dash, a dot or an underscore. Trust domains have no capitals (2.1), and paths may (2.2).
+abbrev pub allowed : Bool → ℕ → Bool
+allowed capitals c =
+  is_between 97 122 c || is_between 48 57 c || eqb c 45 || eqb c 46 || eqb c 95 || (capitals && is_between 65 90 c)
+
+abbrev pub all_allowed : Bool → List ℕ → Bool
+all_allowed _ [] = true
+all_allowed capitals (c ∷ rest) = allowed capitals c && all_allowed capitals rest
+
+abbrev pub IsDomain : List ℕ → Type 0
+IsDomain domain = (all_allowed false domain ≡ true) × (0 < length domain) × (length domain ≤ 255)
+
+-- A part of a path. It isn't empty, `.` or `..`.
+abbrev pub IsSegment : List ℕ → Type 0
+IsSegment it = (all_allowed true it ≡ true) × (it ≢ []) × (it ≢ [ 46 ]) × (it ≢ [ 46, 46 ])
+
+abbrev pub Each : List (List ℕ) → Type 0
+Each [] = ⊤
+Each (it ∷ rest) = IsSegment it × Each rest
+
+abbrev pub segment : List ℕ → List ℕ
+segment it = 47 ∷ it
+
+-- Any number of segments, each after a slash.
+abbrev pub AreSegments : List ℕ → Type 0
+AreSegments path = (all : List (List ℕ)) × (path ≡ joined (map segment all)) × Each all
+
+-- What comes after a segment or a domain: nothing, or something that has no place in either.
+abbrev pub Ends : Bool → List ℕ → Type 0
+Ends capitals rest = (c : ℕ) → get_elem? rest 0 ≡ Some c → allowed capitals c ≡ false
+
+abbrev pub StartsWithSegment : List ℕ → List ℕ → List ℕ → Type 0
+StartsWithSegment path first rest = (path ≡ segment first ++ rest) × IsSegment first × Ends true rest
+
+-- `text` is the ID of a workload (SPIFFE-ID, 2), whose path isn't empty (X.509-SVID, 3.1).
+abbrev pub IsId : List ℕ → List ℕ → List ℕ → Type 0
+IsId text domain path =
+  (text ≡ joined [ scheme, domain, path ]) × IsDomain domain × AreSegments path × (path ≢ []) × (length text ≤ 2048)

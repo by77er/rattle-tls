@@ -19,6 +19,7 @@ rattle_library(
     rust_deps = [":engine"],
     visibility = ["//visibility:public"],
     deps = [
+        "//spiffe:rattle_spiffe",
         "@rattle//library/std",
         "@rattle_transport//transport:rattle_transport",
     ],

@@ -1,0 +1,18 @@
+//! Tells which SPIFFE ID each certificate claims, or `none`. The files are DER. It checks no signature.
+//!
+//!     names FILE...
+
+#![targets("x86_64-linux")]
+
+use std::{env, fs, println};
+
+#[partial]
+#[unconfined]
+fn main() {
+    for path in env::args().skip(1) {
+        match rattle_spiffe::named(&fs::read(&path).unwrap()) {
+            Some(id) => println!("{path} {}", id.as_str()),
+            None => println!("{path} none"),
+        }
+    }
+}

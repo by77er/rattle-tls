@@ -1,0 +1,446 @@
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.rattle_spiffe.crate.needs use id-is_trust_domain-returns-then-count-len-clause-refused-goal, id-impl-Id-new-returns-else-from_utf8-goal, id-impl-Id-new-returns-else-from_utf8-2-goal, id-impl-Id-new-returns-else-from_utf8-3-goal, id-split-returns-then-count-gt255-goal, id-split-returns-then-is_empty-goal, id-split-returns-then-not-is_path-goal, id-is_path-loop-rest-preserved-goal, id-is_path-returns-else-segment-clause-refused-goal, id-segment-returns-goal, id-segment-returns-then-is_dots-goal, certificate-name-returns-goal, certificate-uri-loop-rest-preserved-goal, certificate-only-loop-rest-preserved-goal, certificate-extension-returns-goal, certificate-extension-returns-then-rest-eq255-goal, certificate-extensions-returns-goal, certificate-signed-returns-goal
+from Rattle.rattle_spiffe.specs.Der use Extension, Holds, are_kinds, is_kind, Name, HasUri, NotAuthority, SignsNothing, IsBody, IsExtension, IsItem, IsSigned, extension, found, is_standard, joined, name, uris, values, written
+from Prim.Native.Nat use suc, zero
+from RattleGenerated.Prelude use
+    Bool, Err, List, None, Ok, Option, Result, Some, [], bit_and, bit_or, bit_xor, cond, drop, eqb, false,
+    inl, inr, leb, length, ltb, max, min, not, pos, refl, take, true, ℕ, ℤ, ⊤, ◌%◌, ◌&&◌, ◌*◌, ◌*ℤ◌, ◌++◌,
+    ◌+◌, ◌+ℤ◌, ◌-◌, ◌-ℤ◌, ◌/◌, ◌<◌, ◌<ℤ◌, ◌>◌, ◌^◌, ◌||◌, ◌↔◌, ◌∷◌, ◌≡◌, ◌≢◌, ◌≤◌, ◌≤ℤ◌, ◌≥◌, ◌⊎◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use
+    at_back, at_bound, at_drop, at_front, at_set, at_set_other, at_set_same, at_take, drop_next, has_some,
+    swap_permutes, take_next
+from native.List use
+    drop_left, drop_of_length-le, elements, get_elem?, get_elem?-eq-get_or, get_elem?-eq-none, get_or, length-append, length-take_of_le, lengths, replicate, set, take-append-drop, take_left
+from std.List use Perm, append_cancel_left, append-nil, tail-eq_of_cons-eq, append_assoc, map, reverse
+use std.List.Perm
+from Rattle.rattle_spiffe.specs.Lemmas.Unique use extensions-same
+from Rattle.rattle_spiffe.specs.Id use AreSegments, Each, Ends, IsId, scheme, IsSegment, StartsWithSegment, all_allowed, allowed, segment
+from Rattle.core.specs.Lemmas.Text.Characters use utf8_of_ascii
+from Rattle.core.specs.Text.Utf8 use IsUtf8
+from RattleOwnership.References use RefValue
+from std.Path use ap, subst, sym, ◌∙◌
+
+pub allowed-pushed : (capitals : Bool) (list : List ℕ) (c : ℕ) → all_allowed capitals (list ++ [ c ]) ≡ (all_allowed capitals list && allowed capitals c)
+allowed-pushed capitals [] c = grind
+allowed-pushed capitals (x ∷ list) c = grind (allowed-pushed capitals list c)
+
+-- There is only one place where a run of allowed characters can end.
+pub run-same : (capitals : Bool) (first rest : List ℕ) (n : ℕ) → all_allowed capitals first ≡ true → Ends capitals rest
+  → n ≤ length (first ++ rest) → all_allowed capitals (take n (first ++ rest)) ≡ true → ((c : ℕ) → get_elem? (first ++ rest) n ≡ Some c → allowed capitals c ≡ false)
+  → n ≡ length first
+run-same capitals [] rest zero _ _ _ _ _ = refl
+run-same capitals [] [] (suc n) _ _ small _ _ = absurd omega
+run-same capitals [] (c ∷ rest) (suc n) _ ends _ taken _ = absurd (grind only (ends c refl, taken))
+run-same capitals (x ∷ first) rest zero fits _ _ _ next = absurd (grind only (next x refl, fits))
+run-same capitals (x ∷ first) rest (suc n) fits ends small taken next =
+  let same = run-same capitals first rest n (grind only (fits)) ends omega (grind only (taken)) next in
+  ap suc same
+
+-- So a run finds the segment or the domain that is there.
+pub cut-same : (capitals : Bool) (all first rest : List ℕ) (n : ℕ) → all ≡ first ++ rest → all_allowed capitals first ≡ true → Ends capitals rest
+  → n ≤ length all → all_allowed capitals (take n all) ≡ true → ((c : ℕ) → get_elem? all n ≡ Some c → allowed capitals c ≡ false)
+  → (take n all ≡ first) × (drop n all ≡ rest)
+cut-same capitals all first rest n same fits ends small taken next =
+  let size : n ≡ length first
+    = run-same capitals first rest n fits ends (subst (λ x. n ≤ length x) same small)
+        (subst (λ x. all_allowed capitals (take n x) ≡ true) same taken)
+        (subst (λ x. (c : ℕ) → get_elem? x n ≡ Some c → allowed capitals c ≡ false) same next) in
+  ( ap (λ x. take n x) same ∙ ap (λ m. take m (first ++ rest)) size ∙ take_left first rest
+  , ap (λ x. drop n x) same ∙ ap (λ m. drop m (first ++ rest)) size ∙ drop_left first rest )
+
+tail-same : {a b : ℕ} {x y : List ℕ} → a ∷ x ≡ b ∷ y → x ≡ y
+tail-same same = tail-eq_of_cons-eq same
+
+starts-same : (path first rest other others : List ℕ) → StartsWithSegment path first rest → StartsWithSegment path other others → rest ≡ others
+starts-same path first rest other others (one, (fits, _, _, _), ends) (two, (fits', _, _, _), ends') =
+  let whole : first ++ rest ≡ other ++ others = tail-same (sym one ∙ two) in
+  let size : length first ≤ length (first ++ rest) = grind only (length-append first rest) in
+  let next : (c : ℕ) → get_elem? (first ++ rest) (length first) ≡ Some c → allowed true c ≡ false
+    = λ c here. ends c (sym (at_back first rest (length first) 0 omega) ∙ here) in
+  let cut = cut-same true (first ++ rest) other others (length first) whole fits' ends' size
+    (ap (all_allowed true) (take_left first rest) ∙ fits) next in
+  sym (drop_left first rest) ∙ cut.1
+
+slash-ends : (capitals : Bool) (all : List (List ℕ)) → Ends capitals (joined (map segment all))
+slash-ends _ [] c here = absurd grind
+slash-ends true (it ∷ all) c here = grind only (here)
+slash-ends false (it ∷ all) c here = grind only (here)
+
+segments-start : (path : List ℕ) → AreSegments path → path ≢ []
+  → (first : List ℕ) × (rest : List ℕ) × StartsWithSegment path first rest × AreSegments rest
+segments-start path ([], same, _) some = absurd (some same)
+segments-start path (first ∷ all, same, (fits, each)) _ =
+  (first, joined (map segment all), (same, fits, slash-ends true all), (all, refl, each))
+
+segments-more : (path first rest : List ℕ) → StartsWithSegment path first rest → AreSegments rest → AreSegments path
+segments-more path first rest (same, fits, _) (all, covers, each) =
+  (first ∷ all, same ∙ ap (λ x. segment first ++ x) covers, (fits, each))
+
+-- All of an ID is ASCII, so it is UTF-8 too.
+small-of : (capitals : Bool) (c : ℕ) → allowed capitals c ≡ true → c < 128
+small-of capitals c is = grind only (is)
+
+abbrev Small : List ℕ → Type 0
+Small list = (i c : ℕ) → get_elem? list i ≡ Some c → c < 128
+
+small-cons : (c : ℕ) (list : List ℕ) → c < 128 → Small list → Small (c ∷ list)
+small-cons c list here later zero x found = grind only (here, found)
+small-cons c list here later (suc i) x found = later i x found
+
+small-append : (one other : List ℕ) → Small one → Small other → Small (one ++ other)
+small-append [] other _ later = later
+small-append (c ∷ one) other first later =
+  small-cons c (one ++ other) (first 0 c refl) (small-append one other (λ i x found. first (suc i) x found) later)
+
+small-allowed : (capitals : Bool) (list : List ℕ) → all_allowed capitals list ≡ true → Small list
+small-allowed capitals [] _ = λ i c found. absurd grind
+small-allowed capitals (c ∷ list) fits =
+  small-cons c list (small-of capitals c (grind only (fits))) (small-allowed capitals list (grind only (fits)))
+
+small-segments : (all : List (List ℕ)) → Each all → Small (joined (map segment all))
+small-segments [] _ = λ i c found. absurd grind
+small-segments (it ∷ all) (first, each) =
+  small-cons 47 _ omega (small-append it _ (small-allowed true it first.0) (small-segments all each))
+
+small-path : (path : List ℕ) → AreSegments path → Small path
+small-path path (all, same, each) = subst Small (sym same) (small-segments all each)
+
+utf8-of : (list : List ℕ) → Small list → IsUtf8 list
+utf8-of list small = utf8_of_ascii list (λ i c _ found. small i c found)
+
+split-same : (text after domain path : List ℕ) (n : ℕ) → text ≡ scheme ++ after → IsId text domain path
+  → n ≤ length after → all_allowed false (take n after) ≡ true → ((c : ℕ) → get_elem? after n ≡ Some c → allowed false c ≡ false)
+  → (take n after ≡ domain) × (drop n after ≡ path)
+split-same text after domain path n starts (whole, (fits, _, _), (all, same, _), _, _) small taken next =
+  let rest : after ≡ domain ++ path
+    = append_cancel_left scheme after (domain ++ path) (sym starts ∙ whole ∙ ap (λ x. scheme ++ (domain ++ x)) (append-nil path)) in
+  cut-same false after domain path n rest fits (subst (Ends false) (sym same) (slash-ends false all)) small taken next
+
+run-all : (capitals : Bool) (all : List ℕ) (n : ℕ) → all_allowed capitals all ≡ true → n ≤ length all → all_allowed capitals (take n all) ≡ true
+  → ((c : ℕ) → get_elem? all n ≡ Some c → allowed capitals c ≡ false) → n ≡ length all
+run-all capitals all n fits small taken next =
+  let same = append-nil all in
+  run-same capitals all [] n fits (λ c here. absurd grind) (subst (λ x. n ≤ length x) (sym same) small)
+    (subst (λ x. all_allowed capitals (take n x) ≡ true) (sym same) taken)
+    (subst (λ x. (c : ℕ) → get_elem? x n ≡ Some c → allowed capitals c ≡ false) (sym same) next)
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc, take-append-drop, length-take_of_le, take_next, allowed-pushed, get_elem?-eq-none)
+
+pub joined-append : (one other : List (List ℕ)) → joined (one ++ other) ≡ joined one ++ joined other
+joined-append [] _ = refl
+joined-append (it ∷ rest) other = ap (λ x. it ++ x) (joined-append rest other) ∙ sym (append_assoc it (joined rest) (joined other))
+
+pub map-pushed {ℓ} : {A : Type ℓ} (f : A → List ℕ) (list : List A) (it : A) → joined (map f (list ++ [ it ])) ≡ joined (map f list) ++ f it
+map-pushed f [] it = append-nil (f it)
+map-pushed f (first ∷ rest) it = ap (λ x. f first ++ x) (map-pushed f rest it) ∙ sym (append_assoc (f first) (joined (map f rest)) (f it))
+
+pub values-pushed : (number : ℕ) (list : List Extension) (it : Extension)
+  → values number (list ++ [ it ]) ≡ values number list ++ cond (is_standard number it.id) [ it.value ] []
+values-pushed number [] it = append-nil _
+values-pushed number (first ∷ rest) it =
+  let here = cond (is_standard number first.id) [ first.value ] [] in
+  ap (λ x. here ++ x) (values-pushed number rest it) ∙ sym (append_assoc here (values number rest) _)
+
+then : (front : List ℕ) {all rest next : List ℕ} → all ≡ front ++ rest → rest ≡ next → all ≡ front ++ next
+then front here later = here ∙ ap (λ x. front ++ x) later
+
+last : (front : List ℕ) {all : List ℕ} → all ≡ front → all ≡ front ++ []
+last front here = here ∙ sym (append-nil front)
+
+pub certificate-signed-returns {𝓁} : certificate-signed-returns-goal {𝓁}
+certificate-signed-returns known =
+  let all : known.args.certificate.now ≡ written 48 known.in_ok-all.field-0.now
+    = grind_qf only (known.in_ok-all.is, known.whole-all.ensures.value) in
+  let body : known.in_ok-all.field-0.now ≡ written 48 known.in_ok-body.field-0.0.now ++ known.in_ok-body.field-0.1.now
+    = grind_qf only (known.in_ok-body.is, known.tagged-body.ensures.value) in
+  let algorithm : known.in_ok-body.field-0.1.now ≡ written 48 known.in_ok-_algorithm.field-0.0.now ++ known.in_ok-_algorithm.field-0.1.now
+    = grind_qf only (known.in_ok-_algorithm.is, known.tagged-_algorithm.ensures.value) in
+  let signature : known.in_ok-_algorithm.field-0.1.now ≡ written 3 known.in_ok-_signature.field-0.now
+    = grind_qf only (known.in_ok-_signature.is, known.whole-_signature.ensures.value) in
+  ( known.in_ok-_algorithm.field-0.0.now, known.in_ok-_signature.field-0.now
+  , all ∙ ap (written 48) (then (written 48 known.in_ok-body.field-0.0.now) body (then (written 48 known.in_ok-_algorithm.field-0.0.now) algorithm (last (written 3 known.in_ok-_signature.field-0.now) signature))) )
+
+pub certificate-extensions-returns {𝓁} : certificate-extensions-returns-goal {𝓁}
+certificate-extensions-returns known =
+  let version : known.args.body.now ≡ written 160 known.in_ok-version.field-0.0.now ++ known.in_ok-version.field-0.1.now
+    = grind_qf only (known.in_ok-version.is, known.tagged-version.ensures.value) in
+  let serial : known.in_ok-version.field-0.1.now ≡ written 2 known.in_ok-_serial.field-0.0.now ++ known.in_ok-_serial.field-0.1.now
+    = grind_qf only (known.in_ok-_serial.is, known.tagged-_serial.ensures.value) in
+  let algorithm : known.in_ok-_serial.field-0.1.now ≡ written 48 known.in_ok-_algorithm.field-0.0.now ++ known.in_ok-_algorithm.field-0.1.now
+    = grind_qf only (known.in_ok-_algorithm.is, known.tagged-_algorithm.ensures.value) in
+  let issuer : known.in_ok-_algorithm.field-0.1.now ≡ written 48 known.in_ok-_issuer.field-0.0.now ++ known.in_ok-_issuer.field-0.1.now
+    = grind_qf only (known.in_ok-_issuer.is, known.tagged-_issuer.ensures.value) in
+  let validity : known.in_ok-_issuer.field-0.1.now ≡ written 48 known.in_ok-_validity.field-0.0.now ++ known.in_ok-_validity.field-0.1.now
+    = grind_qf only (known.in_ok-_validity.is, known.tagged-_validity.ensures.value) in
+  let subject : known.in_ok-_validity.field-0.1.now ≡ written 48 known.in_ok-_subject.field-0.0.now ++ known.in_ok-_subject.field-0.1.now
+    = grind_qf only (known.in_ok-_subject.is, known.tagged-_subject.ensures.value) in
+  let key : known.in_ok-_subject.field-0.1.now ≡ written 48 known.in_ok-_key.field-0.0.now ++ known.in_ok-_key.field-0.1.now
+    = grind_qf only (known.in_ok-_key.is, known.tagged-_key.ensures.value) in
+  let all : known.in_ok-_key.field-0.1.now ≡ written 163 known.in_ok-all.field-0.now
+    = grind_qf only (known.in_ok-all.is, known.whole-all.ensures.value) in
+  let list : known.in_ok-all.field-0.now ≡ written 48 known.in_ok-list.field-0.now
+    = grind_qf only (known.in_ok-list.is, known.whole-list.ensures.value) in
+  let three : known.in_ok-version.field-0.0.now ≡ [ 2, 1, 2 ]
+    = grind only (known.if-len-eq3.is, known.element-version.starts, known.if-version-eq2.is, known.element-version-2.starts,
+        known.if-version-eq1.is, known.element-version-3.starts, known.if-version-eq2-then-version-eq1.is, drop_of_length-le known.in_ok-version.field-0.0.now {i = 3}) in
+  ( known.in_ok-_serial.field-0.0.now
+  , known.in_ok-_algorithm.field-0.0.now
+  , known.in_ok-_issuer.field-0.0.now
+  , known.in_ok-_validity.field-0.0.now
+  , known.in_ok-_subject.field-0.0.now
+  , known.in_ok-_key.field-0.0.now
+  , then (written 160 [ 2, 1, 2 ]) (version ∙ ap (λ x. written 160 x ++ known.in_ok-version.field-0.1.now) three)
+      (then (written 2 known.in_ok-_serial.field-0.0.now) serial
+      (then (written 48 known.in_ok-_algorithm.field-0.0.now) algorithm
+      (then (written 48 known.in_ok-_issuer.field-0.0.now) issuer
+      (then (written 48 known.in_ok-_validity.field-0.0.now) validity
+      (then (written 48 known.in_ok-_subject.field-0.0.now) subject
+      (then (written 48 known.in_ok-_key.field-0.0.now) key
+      (last (written 163 (written 48 known.in_ok-list.field-0.now)) (all ∙ ap (written 163) list)))))))) )
+
+pub certificate-extension-returns-then-rest-eq255 {𝓁} : certificate-extension-returns-then-rest-eq255-goal {𝓁}
+certificate-extension-returns-then-rest-eq255 known =
+  let body : known.args.list.now ≡ written 48 known.in_ok-body.field-0.0.now ++ known.in_ok-body.field-0.1.now
+    = grind_qf only (known.in_ok-body.is, known.tagged-body.ensures.value) in
+  let id : known.in_ok-body.field-0.0.now ≡ written 6 known.in_ok-id.field-0.0.now ++ known.in_ok-id.field-0.1.now
+    = grind_qf only (known.in_ok-id.is, known.tagged-id.ensures.value) in
+  let mark : known.in_ok-id.field-0.1.now ≡ [ 1, 1, 255 ] ++ known.middle-rest.result.now
+    = grind only (known.element-rest.starts, known.if-rest-eq1.is, known.element-rest-2.starts, known.if-rest-eq1-then-rest-eq1.is,
+        known.element-rest-3.starts, known.if-rest-eq255.is, known.middle-rest.ensures.rest) in
+  let value : known.middle-rest.result.now ≡ written 4 known.in_ok-value.field-0.now
+    = grind_qf only (known.in_ok-value.is, known.whole-value.ensures.value) in
+  ( true
+  , body ∙ ap (λ x. written 48 x ++ known.in_ok-body.field-0.1.now)
+      (then (written 6 known.in_ok-id.field-0.0.now) id (then [ 1, 1, 255 ] mark (last (written 4 known.in_ok-value.field-0.now) value))) )
+
+pub certificate-extension-returns {𝓁} : certificate-extension-returns-goal {𝓁}
+certificate-extension-returns known =
+  let body : known.args.list.now ≡ written 48 known.in_ok-body.field-0.0.now ++ known.in_ok-body.field-0.1.now
+    = grind_qf only (known.in_ok-body.is, known.tagged-body.ensures.value) in
+  let id : known.in_ok-body.field-0.0.now ≡ written 6 known.in_ok-id.field-0.0.now ++ known.in_ok-id.field-0.1.now
+    = grind_qf only (known.in_ok-id.is, known.tagged-id.ensures.value) in
+  let value : known.in_ok-id.field-0.1.now ≡ written 4 known.in_ok-value-2.field-0.now
+    = grind_qf only (known.in_ok-value-2.is, known.whole-value-2.ensures.value) in
+  ( false
+  , body ∙ ap (λ x. written 48 x ++ known.in_ok-body.field-0.1.now)
+      (then (written 6 known.in_ok-id.field-0.0.now) id (last (written 4 known.in_ok-value-2.field-0.now) value)) )
+
+pub uris-pushed : (list : List Name) (it : Name) → uris (list ++ [ it ]) ≡ uris list ++ cond (eqb it.tag 134) [ it.body ] []
+uris-pushed [] it = append-nil _
+uris-pushed (first ∷ rest) it =
+  let here = cond (eqb first.tag 134) [ first.body ] [] in
+  ap (λ x. here ++ x) (uris-pushed rest it) ∙ sym (append_assoc here (uris rest) _)
+
+kinds-pushed : (list : List Name) (it : Name) → are_kinds list ≡ true → is_kind it.tag ≡ true → are_kinds (list ++ [ it ]) ≡ true
+kinds-pushed [] it _ is = grind only (is)
+kinds-pushed (first ∷ list) it all is = grind only (kinds-pushed list it (grind only (all)) is, all)
+
+nothing-found : (value : Option (RefValue (List ℕ))) → elim value [ Some _ ↦ true | None ↦ false ] ≡ false → found value ≡ []
+nothing-found None _ = refl
+nothing-found (Some it) is = absurd grind_qf
+
+pub certificate-only-loop-rest-preserved {𝓁} : certificate-only-loop-rest-preserved-goal {𝓁}
+certificate-only-loop-rest-preserved known =
+  let (before, covers, holds) = known.loop-rest.invariant in
+  let f = known.in_ok-id.field-0 in
+  let one : IsExtension f.0.now f.1.now f.2.now known.loop-rest.rest.now
+    = subst (λ r. elim r [ Some it ↦ IsExtension it.0.now it.1.now it.2.now known.loop-rest.rest.now | None ↦ ⊤ ]) known.in_ok-id.is known.extension-id.ensures.value in
+  let it : Extension = record { id = f.0.now; critical = one.0; value = f.1.now } in
+  let test : known.is_standard.result ≡ is_standard known.args.number it.id = known.is_standard.ensures.value in
+  let more : values known.args.number before ++ cond (is_standard known.args.number it.id) [ it.value ] [] ≡ found known.if-is_standard.value
+    = elim known.if-is_standard.branch [
+        | inl way ↦
+          rw (sym test, way.if-is_standard.is, holds, nothing-found known.loop-rest.value (sym way.is_some.ensures.value ∙ way.if-is_some.is), way.value-is) refl
+        | inr way ↦ rw (sym test, way.if-is_standard.is, way.value-is, append-nil) holds
+      ] in
+  ( before ++ [ it ]
+  , covers ∙ ap (λ x. joined (map extension before) ++ x) one.1 ∙ sym (append_assoc (joined (map extension before)) (extension it) f.2.now)
+    ∙ ap (λ x. x ++ f.2.now) (sym (map-pushed extension before it))
+  , values-pushed known.args.number before it ∙ more )
+
+pub certificate-uri-loop-rest-preserved {𝓁} : certificate-uri-loop-rest-preserved-goal {𝓁}
+certificate-uri-loop-rest-preserved known =
+  let (before, covers, kinds, holds) = known.loop-rest.invariant in
+  let f = known.in_ok-tag.field-0 in
+  let one : IsItem f.0 f.1.now f.2.now known.loop-rest.rest.now
+    = subst (λ r. elim r [ Some it ↦ IsItem it.0 it.1.now it.2.now known.loop-rest.rest.now | None ↦ ⊤ ]) known.in_ok-tag.is known.item-tag.ensures.value in
+  let it : Name = record { tag = f.0; body = f.1.now } in
+  let more : uris before ++ cond (eqb it.tag 134) [ it.body ] [] ≡ found known.if-tag-eq134.uri
+    = elim known.if-tag-eq134.branch [
+        | inl way ↦
+          let test : eqb f.0 134 ≡ true = grind only (way.if-tag-eq134.is) in
+          rw (test, holds, nothing-found known.loop-rest.uri (sym way.is_some.ensures.value ∙ way.if-is_some.is), way.uri-is) refl
+        | inr way ↦
+          let test : eqb f.0 134 ≡ false = grind only (way.if-tag-eq134.is) in
+          rw (test, way.uri-is, append-nil) holds
+      ] in
+  ( before ++ [ it ]
+  , covers ∙ ap (λ x. joined (map name before) ++ x) one.0 ∙ sym (append_assoc (joined (map name before)) (name it) f.2.now)
+    ∙ ap (λ x. x ++ f.2.now) (sym (map-pushed name before it))
+  , kinds-pushed before it kinds (sym known.is_kind.ensures.value ∙ known.if-not-is_kind.is)
+  , uris-pushed before it ∙ more )
+
+-- What an `ensures` says of `Some`.
+opened {ℓ} : {A : Type ℓ} (P : A → Type 0) {result : Option A} {it : A}
+  → result ≡ Some it → elim result [ Some x ↦ P x | None ↦ ⊤ ] → P it
+opened P is holds = subst (λ r. elim r [ Some x ↦ P x | None ↦ ⊤ ]) is holds
+
+pub certificate-name-returns {𝓁} : certificate-name-returns-goal {𝓁}
+certificate-name-returns known =
+  let body = known.in_ok-body.field-0.now in
+  let list = known.in_ok-list.field-0.now in
+  let signed = opened (λ x. IsSigned known.args.certificate.now x.now) known.in_ok-body.is known.signed-body.ensures.value in
+  let holds = opened (λ x. IsBody body x.now) known.in_ok-list.is known.extensions-list.ensures.value in
+  let constraints = opened (Holds 19 list) known.in_ok-constraints.is known.only-constraints.ensures.value in
+  let usage = opened (Holds 15 list) known.in_ok-usage.is known.only-usage.ensures.value in
+  let others = opened (Holds 17 list) known.in_ok-others.is known.only-others.ensures.value in
+  let whole = opened (λ x. known.in_ok-others-2.field-0.now ≡ written 48 x.now) known.in_ok-names.is known.whole-names.ensures.value in
+  let uri = opened (λ x. HasUri known.in_ok-names.field-0.now x.now) known.in_ok-text.is known.uri-text.ensures.value in
+  let all = others.0 in
+  let first : constraints.0 ≡ all = extensions-same constraints.0 all (sym constraints.1 ∙ others.1) in
+  let second : usage.0 ≡ all = extensions-same usage.0 all (sym usage.1 ∙ others.1) in
+  let named : values 17 all ≡ [ written 48 (joined (map name uri.0)) ]
+    = others.2 ∙ ap found known.in_ok-others-2.is ∙ ap (λ x. [ x ]) (whole ∙ ap (written 48) uri.1) in
+  let leaf : NotAuthority (values 19 all)
+    = subst NotAuthority (sym constraints.2 ∙ ap (values 19) first) (known.is_leaf.ensures.value known.if-not-is_leaf.is) in
+  let signs : SignsNothing (values 15 all)
+    = subst SignsNothing (sym usage.2 ∙ ap (values 15) second) (known.signs_nothing.ensures.value known.if-not-signs_nothing.is) in
+  ( body, all, uri.0, signed, subst (IsBody body) others.1 holds, named, uri.2, uri.3, leaf, signs )
+
+pub id-segment-returns-then-is_dots {𝓁} : id-segment-returns-then-is_dots-goal {𝓁}
+id-segment-returns-then-is_dots known first rest (same, (fits, _, one, two), ends) =
+  let after = known.middle-after.result.now in
+  let path : known.args.path.now ≡ 47 ∷ after
+    = grind only (known.element-path.starts, known.if-slash-ne47.is, known.middle-after.ensures.rest) in
+  let cut = cut-same true after first rest known.run-count.result (tail-same (sym path ∙ same)) fits ends
+    known.run-count.ensures.value known.run-count.ensures.fits known.run-count.ensures.ends in
+  let found = known.split_at-first.ensures.front ∙ cut.0 in
+  elim (known.is_dots.ensures.yes known.if-is_dots.is) [ inl is ↦ one (sym found ∙ is) | inr is ↦ two (sym found ∙ is) ]
+
+pub id-segment-returns {𝓁} : id-segment-returns-goal {𝓁}
+id-segment-returns known =
+  let after = known.middle-after.result.now in
+  let path : known.args.path.now ≡ 47 ∷ after
+    = grind only (known.element-path.starts, known.if-slash-ne47.is, known.middle-after.ensures.rest) in
+  let front = known.split_at-first.ensures.front in
+  let back = known.split_at-first.ensures.rest in
+  let n = known.run-count.result in
+  let dots = known.is_dots.ensures.not known.if-is_dots.is in
+  ( path ∙ ap (λ x. 47 ∷ x) (sym (take-append-drop n after) ∙ ap (λ x. x ++ drop n after) (sym front) ∙ ap (λ x. known.split_at-first.result.0.now ++ x) (sym back))
+  , (ap (all_allowed true) front ∙ known.run-count.ensures.fits, grind only (known.is_empty.ensures.value, known.if-is_empty.is), dots.0, dots.1)
+  , λ c here. known.run-count.ensures.ends c (sym (at_drop after n) ∙ ap (λ x. get_elem? x 0) (sym back) ∙ here) )
+
+-- The same for a contract that also says something of `None`.
+opened-some {ℓ} : {A : Type ℓ} (P : A → Type 0) (Q : Type 0) {result : Option A} {it : A}
+  → result ≡ Some it → elim result [ Some x ↦ P x | None ↦ Q ] → P it
+opened-some P Q is holds = subst (λ r. elim r [ Some x ↦ P x | None ↦ Q ]) is holds
+
+opened-none {ℓ} : {A : Type ℓ} (P : A → Type 0) (Q : Type 0) {result : Option A}
+  → result ≡ None → elim result [ Some x ↦ P x | None ↦ Q ] → Q
+opened-none P Q is holds = subst (λ r. elim r [ Some x ↦ P x | None ↦ Q ]) is holds
+
+pub id-is_path-returns-else-segment-clause-refused {𝓁} : id-is_path-returns-else-segment-clause-refused-goal {𝓁}
+id-is_path-returns-else-segment-clause-refused known _ are =
+  let rest = known.loop-rest.rest.now in
+  let some : rest ≢ [] = λ none. absurd (grind only (none, known.is_empty.ensures.value, known.loop-rest-test.is)) in
+  let (first, others, starts, _) = segments-start rest (known.loop-rest.invariant.1 are) some in
+  opened-none (λ x. StartsWithSegment rest x.0.now x.1.now) ((f r : List ℕ) → StartsWithSegment rest f r → ⊥)
+    known.in-None.is known.segment-_first.ensures.value first others starts
+
+pub id-is_path-loop-rest-preserved {𝓁} : id-is_path-loop-rest-preserved-goal {𝓁}
+id-is_path-loop-rest-preserved known =
+  let rest = known.loop-rest.rest.now in
+  let f = known.in-Some.field-0 in
+  let some : rest ≢ [] = λ none. absurd (grind only (none, known.is_empty.ensures.value, known.loop-rest-test.is)) in
+  let here = opened-some (λ x. StartsWithSegment rest x.0.now x.1.now) ((f r : List ℕ) → StartsWithSegment rest f r → ⊥)
+    known.in-Some.is known.segment-_first.ensures.value in
+  ( λ are. known.loop-rest.invariant.0 (segments-more rest f.0.now f.1.now here are)
+  , λ are.
+      let (first, others, starts, more) = segments-start rest (known.loop-rest.invariant.1 are) some in
+      subst AreSegments (starts-same rest first others f.0.now f.1.now starts here) more )
+
+pub id-split-returns-then-count-gt255 {𝓁} : id-split-returns-then-count-gt255-goal {𝓁}
+id-split-returns-then-count-gt255 known domain path id =
+  let after = known.in-Some.field-0.now in
+  let starts = opened-some (λ x. known.args.text.now ≡ scheme ++ x.now) ((rest : List ℕ) → known.args.text.now ≡ scheme ++ rest → ⊥)
+    known.in-Some.is known.after_scheme-after.ensures.value in
+  let cut = split-same known.args.text.now after domain path known.run-count.result starts id
+    known.run-count.ensures.value known.run-count.ensures.fits known.run-count.ensures.ends in
+  let front = known.split_at-domain.ensures.front ∙ cut.0 in
+  let back = known.split_at-domain.ensures.rest ∙ cut.1 in
+  let size : known.run-count.result ≡ length domain
+    = sym (length-take_of_le known.run-count.result after known.run-count.ensures.value) ∙ ap length cut.0 in
+  grind (size, id.1)
+
+pub id-split-returns-then-is_empty {𝓁} : id-split-returns-then-is_empty-goal {𝓁}
+id-split-returns-then-is_empty known domain path id =
+  let after = known.in-Some.field-0.now in
+  let starts = opened-some (λ x. known.args.text.now ≡ scheme ++ x.now) ((rest : List ℕ) → known.args.text.now ≡ scheme ++ rest → ⊥)
+    known.in-Some.is known.after_scheme-after.ensures.value in
+  let cut = split-same known.args.text.now after domain path known.run-count.result starts id
+    known.run-count.ensures.value known.run-count.ensures.fits known.run-count.ensures.ends in
+  let front = known.split_at-domain.ensures.front ∙ cut.0 in
+  let back = known.split_at-domain.ensures.rest ∙ cut.1 in
+  id.3 (grind only (back, known.is_empty.ensures.value, known.if-is_empty.is))
+
+pub id-split-returns-then-not-is_path {𝓁} : id-split-returns-then-not-is_path-goal {𝓁}
+id-split-returns-then-not-is_path known domain path id =
+  let after = known.in-Some.field-0.now in
+  let starts = opened-some (λ x. known.args.text.now ≡ scheme ++ x.now) ((rest : List ℕ) → known.args.text.now ≡ scheme ++ rest → ⊥)
+    known.in-Some.is known.after_scheme-after.ensures.value in
+  let cut = split-same known.args.text.now after domain path known.run-count.result starts id
+    known.run-count.ensures.value known.run-count.ensures.fits known.run-count.ensures.ends in
+  let front = known.split_at-domain.ensures.front ∙ cut.0 in
+  let back = known.split_at-domain.ensures.rest ∙ cut.1 in
+  known.is_path.ensures.refused known.if-not-is_path.is (subst AreSegments (sym back) id.2)
+
+id-utf8 : (text domain path : List ℕ) → IsId text domain path → IsUtf8 text × IsUtf8 domain × IsUtf8 path
+id-utf8 text domain path (whole, (fits, _, _), are, _, _) =
+  let one = small-allowed false domain fits in
+  let two = small-path path are in
+  let start : Small scheme
+    = small-append [ 115, 112, 105, 102, 102, 101 ] [ 58, 47, 47 ] (small-allowed true [ 115, 112, 105, 102, 102, 101 ] refl)
+        (small-cons 58 [ 47, 47 ] omega (small-cons 47 [ 47 ] omega (small-cons 47 [] omega (small-allowed true [] refl)))) in
+  let all = small-append scheme (domain ++ (path ++ [])) start
+    (small-append domain (path ++ []) one (subst Small (sym (append-nil path)) two)) in
+  (utf8-of text (subst Small (sym whole) all), utf8-of domain one, utf8-of path two)
+
+not-text : {A : Type 0} {E : Type 0} (P : A → Type 0) (bytes : List ℕ) {result : Result A E} {error : E}
+  → result ≡ Err error → elim result [ Ok x ↦ P x | Err _ ↦ ¬ (IsUtf8 bytes) ] → IsUtf8 bytes → ⊥
+not-text P bytes is holds = subst (λ r. elim r [ Ok x ↦ P x | Err _ ↦ ¬ (IsUtf8 bytes) ]) is holds
+
+pub id-impl-Id-new-returns-else-from_utf8 {𝓁} : id-impl-Id-new-returns-else-from_utf8-goal {𝓁}
+id-impl-Id-new-returns-else-from_utf8 known _ _ _ =
+  let text = known.args.text.now in
+  let f = known.in-Some.field-0 in
+  let id = opened-some (λ x. IsId text x.0.now x.1.now) ((domain path : List ℕ) → IsId text domain path → ⊥)
+    known.in-Some.is known.split-domain.ensures.value in
+  let bytes = known.args.text.now in
+  not-text (λ x. IsUtf8 bytes × (x.now ≡ bytes)) bytes known.in-Err.is known.from_utf8-text.ensures.value (id-utf8 text f.0.now f.1.now id).0
+
+pub id-impl-Id-new-returns-else-from_utf8-2 {𝓁} : id-impl-Id-new-returns-else-from_utf8-2-goal {𝓁}
+id-impl-Id-new-returns-else-from_utf8-2 known _ _ _ =
+  let text = known.args.text.now in
+  let f = known.in-Some.field-0 in
+  let id = opened-some (λ x. IsId text x.0.now x.1.now) ((domain path : List ℕ) → IsId text domain path → ⊥)
+    known.in-Some.is known.split-domain.ensures.value in
+  let bytes = known.in-Some.field-0.0.now in
+  not-text (λ x. IsUtf8 bytes × (x.now ≡ bytes)) bytes known.in-Err-from_utf8.is known.from_utf8-domain.ensures.value (id-utf8 text f.0.now f.1.now id).1
+
+pub id-impl-Id-new-returns-else-from_utf8-3 {𝓁} : id-impl-Id-new-returns-else-from_utf8-3-goal {𝓁}
+id-impl-Id-new-returns-else-from_utf8-3 known _ _ _ =
+  let text = known.args.text.now in
+  let f = known.in-Some.field-0 in
+  let id = opened-some (λ x. IsId text x.0.now x.1.now) ((domain path : List ℕ) → IsId text domain path → ⊥)
+    known.in-Some.is known.split-domain.ensures.value in
+  let bytes = known.in-Some.field-0.1.now in
+  not-text (λ x. IsUtf8 bytes × (x.now ≡ bytes)) bytes known.in-Err-from_utf8-2.is known.from_utf8-path.ensures.value (id-utf8 text f.0.now f.1.now id).2
+
+pub id-is_trust_domain-returns-then-count-len-clause-refused {𝓁} : id-is_trust_domain-returns-then-count-len-clause-refused-goal {𝓁}
+id-is_trust_domain-returns-then-count-len-clause-refused known _ (fits, _, _) =
+  let same = run-all false known.args.name.now known.run-count.result fits known.run-count.ensures.value
+    known.run-count.ensures.fits known.run-count.ensures.ends in
+  known.if-count-len.is (same ∙ sym known.len.ensures.value)

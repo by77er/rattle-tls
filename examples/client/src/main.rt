@@ -3,11 +3,14 @@
 //!     client ADDRESS NAME [ROOTS [CHAIN KEY]]
 //!
 //! Without `ROOTS`, or with an empty file, it trusts the system's.
+//!
+//! With `WORKLOADS` in the environment, which has SPIFFE trust domains as the server takes them, `NAME` is the ID that the
+//! server must have, or the name of its trust domain. Then `ROOTS` isn't used.
 
 #![targets("x86_64-linux")]
 
 use rattle_async::Runtime;
-use rattle_tls::{Connector, Error, Transport};
+use rattle_tls::{Connector, Error, Expected, TlsStream, Transport, TrustDomain, WorkloadConnector};
 use std::future::poll_fn;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream};
@@ -46,11 +49,33 @@ impl Transport for Socket {
     }
 }
 
+/// Either way to look for a server.
+#[derive(Drop)]
+enum Way {
+    Name(Connector),
+    Workload(WorkloadConnector),
+}
+
 #[partial]
 #[unconfined]
-async fn ask(connector: Connector, socket: TcpStream, name: String) -> Result<Vec<u8>, Error> {
-    let mut stream = connector.connect(&name, Socket(socket)).await?;
+async fn connect(way: &Way, socket: Socket, name: &str) -> Result<TlsStream<Socket>, Error> {
+    match way {
+        Way::Name(connector) => connector.connect(name, socket).await,
+        Way::Workload(connector) => {
+            let expected = if name.contains(':') { Expected::Exactly(name) } else { Expected::AnyOf(name) };
+            connector.connect(expected, socket).await
+        }
+    }
+}
+
+#[partial]
+#[unconfined]
+async fn ask(way: Way, socket: TcpStream, name: String) -> Result<Vec<u8>, Error> {
+    let mut stream = connect(&way, Socket(socket), &name).await?;
     println!("connected, the server's certificate has {} bytes", stream.peer().unwrap_or(&[]).len());
+    if let Some(id) = stream.id() {
+        println!("the server is {}", id.as_str());
+    }
     let text = format!("GET / HTTP/1.1\r\nhost: {name}\r\nconnection: close\r\n\r\n");
     let mut rest = text.as_bytes();
     while !rest.is_empty() {
@@ -83,15 +108,26 @@ fn main() {
         Some(path) => fs::read(path).unwrap(),
         None => Vec::new(),
     };
-    let connector = match Connector::new(&read(3), &read(4), &read(5), &[b"http/1.1"]) {
-        Ok(connector) => connector,
+    let mut trusted: Vec<(String, Vec<u8>)> = Vec::new();
+    for one in env::var("WORKLOADS").unwrap_or_default().split_whitespace() {
+        let (name, path) = one.split_once(':').unwrap();
+        trusted.push((String::from(name), fs::read(path).unwrap()));
+    }
+    let domains: Vec<TrustDomain<'_>> = trusted.iter().map(|(name, roots)| TrustDomain { name, roots }).collect();
+    let way = if env::var("WORKLOADS").is_ok() {
+        WorkloadConnector::new(&domains, &read(4), &read(5), &[b"http/1.1"]).map(Way::Workload)
+    } else {
+        Connector::new(&read(3), &read(4), &read(5), &[b"http/1.1"]).map(Way::Name)
+    };
+    let way = match way {
+        Ok(way) => way,
         Err(error) => {
             println!("bad settings: {error:?}");
             return;
         }
     };
     let socket = TcpStream::connect(address.as_str()).unwrap();
-    match Runtime::new(1).unwrap().run(ask(connector, socket, name.clone())) {
+    match Runtime::new(1).unwrap().run(ask(way, socket, name.clone())) {
         Ok(Ok(answer)) => println!("ended well: {}", String::from_utf8_lossy(&answer).lines().last().unwrap_or("")),
         Ok(Err(error)) => println!("failed: {error:?}"),
         Err(_) => println!("canceled"),

@@ -1,6 +1,9 @@
 //! Who we are, whom we trust and what we speak. Certificates, keys and lists are PEM text.
 
+ghost { from Rattle.rattle_tls.specs use AcceptedBy, ConnectedBy };
+
 use crate::engine::{self, Config};
+use crate::spiffe::{self, Domain, Expected, Rules, TrustDomain};
 use crate::stream::{Error, TlsStream};
 use rattle_transport::Transport;
 use std::string::String;
@@ -19,6 +22,9 @@ pub enum Clients<'a> {
     /// authority between a client and the root, and of the root itself. If one is missing or out of date, all clients
     /// that need it are refused.
     Known { roots: &'a [u8], revoked: Option<&'a [u8]> },
+    /// Each has to be a workload of one of these SPIFFE trust domains, by a certificate (X.509-SVID) that ends in that
+    /// domain's own roots. [`TlsStream::id`] tells which. No revocation lists are used: such certificates last for hours.
+    Workloads(&'a [TrustDomain<'a>]),
 }
 
 /// A certificate for one name that clients ask for by SNI.
@@ -76,7 +82,11 @@ fn checked(config: Config) -> Result<Config, Error> {
 
 /// A server's side.
 #[derive(Drop)]
-pub struct Acceptor(Config);
+pub struct Acceptor {
+    config: Config,
+    /// If the clients have to be workloads, the domains that they may be of.
+    domains: Option<Vec<Domain>>,
+}
 
 impl Acceptor {
     /// `chain` starts with the server's own certificate. `protocols` are for ALPN, with the best one first.
@@ -95,10 +105,19 @@ impl Acceptor {
         clients: Clients<'_>,
         protocols: &[&[u8]],
     ) -> Result<Acceptor, Error> {
+        let mut domains = None;
+        let mut together = Vec::new();
+        if let Clients::Workloads(trusted) = clients {
+            let (all, roots) = spiffe::known(trusted)?;
+            domains = Some(all);
+            together = roots;
+        }
         let (roots, revoked, optional): (&[u8], Option<&[u8]>, bool) = match clients {
             Clients::Unknown => (&[], None, true),
             Clients::Asked { roots, revoked } => (roots, revoked, true),
             Clients::Known { roots, revoked } => (roots, revoked, false),
+            // The handshake takes any of the domains. Which one it is comes after, in `spiffe::identify`.
+            Clients::Workloads(_) => (&together, None, false),
         };
         // The engine takes no roots as "don't ask", which must not be what a slip here turns `Known` into.
         if roots.is_empty() && !matches!(clients, Clients::Unknown) {
@@ -112,7 +131,8 @@ impl Acceptor {
             None => &[],
         };
         let names = names(named)?;
-        Ok(Acceptor(checked(engine::server_config(chain, key, &names, roots, optional, revoked, &wire(protocols)))?))
+        let config = checked(engine::server_config(chain, key, &names, roots, optional, revoked, &wire(protocols)))?;
+        Ok(Acceptor { config, domains })
     }
 
     /// Does the handshake with a client that has just connected.
@@ -120,8 +140,14 @@ impl Acceptor {
     /// It waits as long as the client likes, so give it a limit of time.
     #[partial]
     #[unconfined]
-    pub async fn accept<T: Transport + Drop>(&self, below: T) -> Result<TlsStream<T>, Error> {
-        TlsStream::shake(engine::session(&self.0, ""), below).await
+    pub async fn accept<T: Transport + Drop>(&self, below: T) -> Result<TlsStream<T>, Error>
+        ensures { elim result [ Ok it ↦ AcceptedBy self.now.domains it.svid | Err _ ↦ ⊤ ] }
+    {
+        let rules = match &self.domains {
+            Some(domains) => Some(Rules::new(domains, None)),
+            None => None,
+        };
+        TlsStream::shake(engine::session(&self.config, ""), rules, below).await
     }
 }
 
@@ -143,6 +169,42 @@ impl Connector {
     #[partial]
     #[unconfined]
     pub async fn connect<T: Transport + Drop>(&self, name: &str, below: T) -> Result<TlsStream<T>, Error> {
-        TlsStream::shake(engine::session(&self.0, name), below).await
+        TlsStream::shake(engine::session(&self.0, name), None, below).await
+    }
+}
+
+/// The side of a client that is a workload, and looks for one: both show an X.509-SVID.
+#[derive(Drop)]
+pub struct WorkloadConnector {
+    config: Config,
+    domains: Vec<Domain>,
+}
+
+impl WorkloadConnector {
+    /// Trusts each of `domains` for its own workloads. `chain` starts with our own certificate.
+    #[partial]
+    pub fn new(
+        domains: &[TrustDomain<'_>],
+        chain: &[u8],
+        key: &[u8],
+        protocols: &[&[u8]],
+    ) -> Result<WorkloadConnector, Error> {
+        let (domains, roots) = spiffe::known(domains)?;
+        let config = checked(engine::workload_config(&roots, chain, key, &wire(protocols)))?;
+        Ok(WorkloadConnector { config, domains })
+    }
+
+    /// Does the handshake with a server that has to be the workload `expected`. DNS names play no part, and the server
+    /// isn't told any by SNI.
+    ///
+    /// Another server never gets to see our certificate. As with [`Connector::connect`], this can succeed though the
+    /// server then refuses it.
+    #[partial]
+    #[unconfined]
+    pub async fn connect<T: Transport + Drop>(&self, expected: Expected<'_>, below: T) -> Result<TlsStream<T>, Error>
+        ensures { elim result [ Ok it ↦ ConnectedBy self.now.domains expected it.svid | Err _ ↦ ⊤ ] }
+    {
+        let rules = Rules::new(&self.domains, Some(expected));
+        TlsStream::shake(engine::session(&self.config, ""), Some(rules), below).await
     }
 }
