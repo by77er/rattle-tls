@@ -1,0 +1,41 @@
+name: Rattle
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rattle-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: by77er/rattle-ci@055bb22fd995a7c4e0bbb23ca00652c174390b9e
+        with:
+          # Reuse only upstream proofs on PRs. Recheck them on the default branch.
+          mode: ${{ github.event_name == 'pull_request' && 'prechecked' || 'prove' }}
+      - name: Prove the wrapper and client and build the examples
+        run: bazel build //tls:rattle_tls //examples/client:client.proved //examples/...
+      - name: Test interoperability with Java 21 and recent OpenSSL
+        run: |
+          # The expired certificate fixture needs x509's explicit date options.
+          brew=/home/linuxbrew/.linuxbrew/bin/brew
+          "$brew" install openssl@3
+          export PATH="$("$brew" --prefix openssl@3)/bin:$JAVA_HOME_21_X64/bin:$PATH"
+          openssl x509 -help 2>&1 | grep -- -not_before
+          python3 tests/run.py
+      - name: Check workload identities against Ubuntu's OpenSSL
+        run: |
+          # The comparison recognizes OpenSSL 3.0's diagnostic for unreadable DER.
+          openssl version
+          python3 tests/workloads.py
