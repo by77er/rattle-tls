@@ -26,14 +26,16 @@ jobs:
           mode: ${{ github.event_name == 'pull_request' && 'prechecked' || 'prove' }}
       - name: Prove the wrapper and client and build the examples
         run: bazel build //tls:rattle_tls //examples/client:client.proved //examples/...
-      - name: Prepare the certificate and Java test tools
+      - name: Test interoperability with Java 21 and recent OpenSSL
         run: |
+          # The expired certificate fixture needs x509's explicit date options.
           brew=/home/linuxbrew/.linuxbrew/bin/brew
           "$brew" install openssl@3
-          echo "$("$brew" --prefix openssl@3)/bin" >> "$GITHUB_PATH"
-          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
-      - name: Check interoperability and workload identities
-        run: |
+          export PATH="$("$brew" --prefix openssl@3)/bin:$JAVA_HOME_21_X64/bin:$PATH"
           openssl x509 -help 2>&1 | grep -- -not_before
           python3 tests/run.py
+      - name: Check workload identities against Ubuntu's OpenSSL
+        run: |
+          # The comparison recognizes OpenSSL 3.0's diagnostic for unreadable DER.
+          openssl version
           python3 tests/workloads.py
